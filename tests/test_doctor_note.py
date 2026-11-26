@@ -129,6 +129,17 @@ def test_add_appends_keep_bytes(doctor, tmp_path, env, before):
     assert before in (p / "CLAUDE.local.md").read_bytes()[:len(before)]
 
 
+def test_add_subfolder_shows_two_places(doctor, tmp_path, env):
+    # 거절 글은 까닭 한 줄 뒤에 두 자리를 홈 줄임 꼴로 한 줄씩 보인다
+    p = mkgit(tmp_path / "home", env, "big")
+    sub = p / "a" / "b"
+    sub.mkdir(parents=True)
+    for rc, text in (doctor.note_add(sub), doctor.note_remove(sub)):
+        assert rc == 1, text
+        assert text.splitlines() == [doctor.MSG_SUBFOLDER, "프로젝트 폴더: ~/big/a/b", "git 맨 위: ~/big"]
+    assert str(tmp_path) not in doctor.note_show(sub)[1]
+
+
 def test_add_crlf_file(doctor, tmp_path, env):
     p = mkgit(tmp_path, env)
     (p / "CLAUDE.local.md").write_bytes(b"a\r\nb\r\n")

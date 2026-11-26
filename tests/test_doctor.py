@@ -292,6 +292,16 @@ def test_diag_user_with_other_project_local_no_uninstall(doctor, tmp_path):
     assert all("두 번" not in n for n in data["self"]["notices"] if "user" in n)
 
 
+def test_diag_user_with_other_project_project_scope_no_uninstall(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "user", version=repo_version(repo))
+    add_devkit(w, "project", project=tmp_path / "other", version=repo_version(repo))   # 이 프로젝트에 닿지 않는 project 기록
+    data = dd(doctor, w, repo)
+    assert [r["reaches"] for r in data["self"]["records"] if r["scope"] == "project"] == [False]
+    assert _uninstall_todos(data) == []
+    assert all("두 번" not in n for n in data["self"]["notices"] if "user" in n)
+
+
 def test_diag_user_with_gone_local_no_uninstall(doctor, tmp_path):
     w, repo = world_with_repo(tmp_path)
     add_devkit(w, "user", version=repo_version(repo))

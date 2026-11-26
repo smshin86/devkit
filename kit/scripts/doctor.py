@@ -1094,7 +1094,8 @@ def _update_cmd(r):
 
 
 def self_check(cfg, project, here, home=None, env=None, repo=None):
-    """(rc, 글). 깔린 devkit 기록마다: in-place이고 판이 같으면 새 대화부터 적용(rc 0), 아니면 update 명령을 찍는다(rc 2).
+    """(rc, 글). 깔린 devkit 기록마다: in-place는 IN_PLACE_LIVE가 참이고 판이 같을 때만 새 대화부터 적용(rc 0),
+    그 밖(IN_PLACE_LIVE가 거짓이거나 판이 다름)은 update 명령을 찍는다(rc 2).
     copy는 kit/에 커밋하지 않은 것이 없을 때만 update 명령(rc 2), 있으면 rc 1. 범위를 넓히는 명령은 찍지 않는다."""
     me = self_state(cfg, project, here, home, env)
     if repo is None and me["repo"] is not None:

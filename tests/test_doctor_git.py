@@ -729,6 +729,19 @@ def test_self_in_place_version_differs(doctor, tmp_path, monkeypatch):
     assert "--scope user" not in text and "uninstall" not in text
 
 
+def test_self_cli_in_place_default(tmp_path):
+    # 상수를 건드리지 않은 실제 실행: directory 마켓 기록은 판이 같아도 「새 대화부터 적용」이라고 하지 않는다
+    w = world(tmp_path)
+    set_market(w)
+    add_devkit(w, "local", version=repo_ver(w))
+    rc, out, err = run(w, "self", "--repo", str(w["repo"]))
+    assert rc == 2, out
+    assert "in-place" in out
+    assert "적용 여부를 확인하지 못했습니다" in out
+    assert "claude plugin update devkit@devkit --scope local" in out
+    assert "새 대화부터 적용됩니다" not in out
+
+
 @pytest.mark.parametrize("version", ["same", "0.0.1"])
 def test_self_in_place_not_live(doctor, tmp_path, monkeypatch, version):
     w = world(tmp_path)
