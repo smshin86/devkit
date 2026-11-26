@@ -788,3 +788,29 @@ def test_conduct_uses_only_shape_from_doctor():
     tree = ast.parse(CONDUCT.read_text(encoding="utf-8"))
     used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "doctor"}
     assert used and used <= {"load_tools", "check_shape"}
+
+
+# ---------- hooks.json 둘째 훅 ----------
+
+def conduct_hook_cmd():
+    return json.loads((KIT / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]["hooks"][1]["command"]
+
+
+def test_conduct_hook_runs(tmp_path):
+    w = fake_world(tmp_path)
+    env = dict(base_env(w), CLAUDE_PLUGIN_ROOT=str(KIT))
+    r = subprocess.run(["sh", "-c", conduct_hook_cmd()], input=json.dumps({"cwd": str(w["proj"])}).encode("utf-8"),
+                       cwd=str(w["proj"]), env=env, capture_output=True, timeout=30)
+    assert r.returncode == 0
+    assert r.stdout.startswith(md_bytes())
+    assert HEAD in r.stdout.decode("utf-8")
+
+
+def test_conduct_hook_missing_script(tmp_path):
+    # 한 장 훅(session_start.py)은 따로 돈다 — 이 훅의 스크립트가 없으면 파이썬이 못 찾고, 말은 stdout에 안 나온다.
+    w = fake_world(tmp_path)
+    (tmp_path / "empty").mkdir()
+    env = dict(base_env(w), CLAUDE_PLUGIN_ROOT=str(tmp_path / "empty"))
+    r = subprocess.run(["sh", "-c", conduct_hook_cmd()], input=json.dumps({"cwd": str(w["proj"])}).encode("utf-8"),
+                       cwd=str(w["proj"]), env=env, capture_output=True, timeout=30)
+    assert r.stdout == b""

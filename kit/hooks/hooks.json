@@ -7,6 +7,12 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/session_start.py\"",
             "commandWindows": "python \"${CLAUDE_PLUGIN_ROOT}/scripts/session_start.py\""
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/conduct.py\"",
+            "commandWindows": "python \"${CLAUDE_PLUGIN_ROOT}/scripts/conduct.py\"",
+            "timeout": 10
           }
         ]
       }
