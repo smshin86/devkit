@@ -245,11 +245,13 @@ def test_no_records_all_missing(tmp_path):
     w = fake_world(tmp_path)
     r = run(w)
     sane(r)
-    assert status(r, "superpowers") == ("없음 · 깔 때(사용자 승인 뒤): claude plugin install superpowers@claude-plugins-official --scope local"
+    assert status(r, "superpowers") == ("없음 · 깔 때(사용자 승인 뒤): claude plugin marketplace add anthropics/claude-plugins-official --scope local"
+                                        " → claude plugin install superpowers@claude-plugins-official --scope local"
                                         " · 그동안은 한 장대로")
     assert status(r, "pstack") == ("없음 · 깔 때(사용자 승인 뒤): claude plugin marketplace add cursor/plugins --scope local"
                                    " → claude plugin install pstack@cursor-plugins --scope local · 그동안은 한 장대로")
-    assert status(r, "mattpocock-skills").startswith("없음 · 깔 때(사용자 승인 뒤): claude plugin install mattpocock-skills@")
+    assert status(r, "mattpocock-skills").startswith("없음 · 깔 때(사용자 승인 뒤): claude plugin marketplace add anthropics/claude-plugins-official --scope local"
+                                                       " → claude plugin install mattpocock-skills@")
     assert status(r, "effort-router") == "없음 · 손으로 깐다: https://github.com/acc0mplish/Effort-Router 의 설치 글 · 그동안은 한 장대로"
 
 

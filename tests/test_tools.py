@@ -22,12 +22,14 @@ PB = "skills/poteto-mode/playbooks/"
 EXPECTED = {
     "superpowers": {
         "id": "superpowers", "repo": "obra/superpowers", "license": "MIT", "plugin": "superpowers@claude-plugins-official",
-        "install": ["claude plugin install superpowers@claude-plugins-official --scope local"], "call": "skill",
+        "install": ["claude plugin marketplace add anthropics/claude-plugins-official --scope local",
+                    "claude plugin install superpowers@claude-plugins-official --scope local"], "call": "skill",
         "probe": ["skills/writing-plans/SKILL.md"], "read": [], "read_sha256": {}, "use": True,
         "checked_version": "7.0.2", "checked_commit": "22f0b463e7a5e579904dd6211a520321035526f7", "checked_on": "2026-11-26"},
     "mattpocock-skills": {
         "id": "mattpocock-skills", "repo": "mattpocock/skills", "license": "MIT", "plugin": "mattpocock-skills@claude-plugins-official",
-        "install": ["claude plugin install mattpocock-skills@claude-plugins-official --scope local"], "call": "skill",
+        "install": ["claude plugin marketplace add anthropics/claude-plugins-official --scope local",
+                    "claude plugin install mattpocock-skills@claude-plugins-official --scope local"], "call": "skill",
         "probe": ["skills/productivity/grilling/SKILL.md", "skills/engineering/domain-modeling/SKILL.md"], "read": [], "read_sha256": {},
         "use": True, "checked_version": "1.3.1", "checked_commit": "49dd158d1076134a641b33efb035946536778336", "checked_on": "2026-11-26"},
     "pstack": {

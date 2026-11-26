@@ -7,6 +7,7 @@
       "license": "MIT",
       "plugin": "superpowers@claude-plugins-official",
       "install": [
+        "claude plugin marketplace add anthropics/claude-plugins-official --scope local",
         "claude plugin install superpowers@claude-plugins-official --scope local"
       ],
       "call": "skill",
@@ -26,6 +27,7 @@
       "license": "MIT",
       "plugin": "mattpocock-skills@claude-plugins-official",
       "install": [
+        "claude plugin marketplace add anthropics/claude-plugins-official --scope local",
         "claude plugin install mattpocock-skills@claude-plugins-official --scope local"
       ],
       "call": "skill",
