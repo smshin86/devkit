@@ -814,3 +814,51 @@ def test_conduct_hook_missing_script(tmp_path):
     r = subprocess.run(["sh", "-c", conduct_hook_cmd()], input=json.dumps({"cwd": str(w["proj"])}).encode("utf-8"),
                        cwd=str(w["proj"]), env=env, capture_output=True, timeout=30)
     assert r.stdout == b""
+
+
+# ---------- 한 장 한 줄 · start 두 줄 ----------
+
+RULE_LINE = "상황표가 같이 실렸으면 그 표의 줄을 먼저 본다 — 이 한 장의 세 가지는 어느 줄에서나 지킨다."
+PLAN_LINE = ("계획 걸음(만들기 전에 할 일을 글로 적는 때): 상황표가 실렸고 「이 PC의 도구」에 `superpowers`가 「있음」이면 "
+             "계획 파일은 Skill `superpowers:writing-plans`로 쓴다 — 계획 파일을 쓰는 데까지만이다. 그 스킬이 끝에 묻는 실행 방식과 "
+             "계획 머리의 「REQUIRED SUB-SKILL」 줄은 따르지 않고 이 길로 돌아와 만든다. 「있음」이 아니면 이 길 그대로 간다.")
+RECORD_LINE = "- 상황표가 실린 대화면 기록에 `가른 줄: <번호>번 · 부른 도구: <도구 또는 없음>` 한 줄을 적는다. 이어 하는 대화는 그 줄대로 간다."
+EFFORT_LINE = ("- 이 PC에 `effort-router`가 있으면 크기와 지날 단계는 devkit이, 누구(어느 모델)를 부를지는 그 표가 정한다. "
+               "그 절차도 하고, 그 티어는 따로 판정한다.")
+
+
+def start_section(head):
+    t = (KIT / "skills/start/SKILL.md").read_text(encoding="utf-8")
+    return t, t.split(head + "\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_rules_points_to_table():
+    rules = (KIT / "rules.md").read_text(encoding="utf-8")
+    L = rules.splitlines()
+    i = L.index("그 밖의 부탁은 devkit 안내를 더 읽지 않고 이 한 장만 지킨다.")
+    assert L[i + 1] == RULE_LINE
+    assert L[i + 2] == ""
+    assert L[i + 3] == "어느 일에서나:"
+    assert L.count(RULE_LINE) == 1
+    assert len(L) <= 40
+
+
+def test_start_plan_step_line():
+    t, sec = start_section("## 두 길")
+    L = sec.splitlines()
+    big = next(i for i, x in enumerate(L) if x.startswith("**큰 일의 길:**"))
+    assert L.index(PLAN_LINE) == big + 1
+    assert t.splitlines().count(PLAN_LINE) == 1
+
+
+def test_start_record_line():
+    t, sec = start_section("## 작업 기록 여는 법")
+    L = sec.splitlines()
+    assert L.count(RECORD_LINE) == 1
+    assert L[L.index(RECORD_LINE) - 1].startswith("- 기록에는 다른 곳에 적힌 것을")
+    assert t.splitlines().count(RECORD_LINE) == 1
+
+
+def test_start_effort_router_line_kept():
+    t = (KIT / "skills/start/SKILL.md").read_text(encoding="utf-8")
+    assert EFFORT_LINE in t.splitlines()
