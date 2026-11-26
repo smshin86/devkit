@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "id": "superpowers",
+      "repo": "obra/superpowers",
+      "license": "MIT",
+      "plugin": "superpowers@claude-plugins-official",
+      "install": [
+        "claude plugin install superpowers@claude-plugins-official --scope local"
+      ],
+      "call": "skill",
+      "probe": [
+        "skills/writing-plans/SKILL.md"
+      ],
+      "read": [],
+      "read_sha256": {},
+      "use": true,
+      "checked_version": "7.0.2",
+      "checked_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "checked_on": "2026-11-26"
+    },
+    {
+      "id": "mattpocock-skills",
+      "repo": "mattpocock/skills",
+      "license": "MIT",
+      "plugin": "mattpocock-skills@claude-plugins-official",
+      "install": [
+        "claude plugin install mattpocock-skills@claude-plugins-official --scope local"
+      ],
+      "call": "skill",
+      "probe": [
+        "skills/productivity/grilling/SKILL.md",
+        "skills/engineering/domain-modeling/SKILL.md"
+      ],
+      "read": [],
+      "read_sha256": {},
+      "use": true,
+      "checked_version": "1.3.1",
+      "checked_commit": "49dd158d1076134a641b33efb035946536778336",
+      "checked_on": "2026-11-26"
+    },
+    {
+      "id": "pstack",
+      "repo": "cursor/plugins",
+      "license": "MIT",
+      "plugin": "pstack@cursor-plugins",
+      "install": [
+        "claude plugin marketplace add cursor/plugins --scope local",
+        "claude plugin install pstack@cursor-plugins --scope local"
+      ],
+      "call": "read",
+      "probe": [
+        ".claude-plugin/plugin.json",
+        "skills/poteto-mode/playbooks/bug-fix.md",
+        "skills/poteto-mode/playbooks/perf-issue.md",
+        "skills/poteto-mode/playbooks/visual-parity.md",
+        "skills/poteto-mode/playbooks/autonomous-run.md",
+        "skills/poteto-mode/playbooks/babysit.md"
+      ],
+      "read": [
+        "skills/poteto-mode/playbooks/bug-fix.md",
+        "skills/poteto-mode/playbooks/perf-issue.md",
+        "skills/poteto-mode/playbooks/visual-parity.md",
+        "skills/poteto-mode/playbooks/autonomous-run.md",
+        "skills/poteto-mode/playbooks/babysit.md"
+      ],
+      "read_sha256": {
+        "skills/poteto-mode/playbooks/bug-fix.md": "eef68686ea0128d36979c39ce88f5cd5c248eb4e58f1ca3229692b9902961170",
+        "skills/poteto-mode/playbooks/perf-issue.md": "0eb3130e34798cdc0971eb1b3582856cb81023ccab0abeb64301458660be15a1",
+        "skills/poteto-mode/playbooks/visual-parity.md": "950ca51999a6454c98eee6bcbc3d1bbe501a4e3a5d5439b6f6ddc378991b256c",
+        "skills/poteto-mode/playbooks/autonomous-run.md": "613c7b3079779ecfa27e1fb41a082711b5a1207e720b87f75c3aaa9b25aac480",
+        "skills/poteto-mode/playbooks/babysit.md": "06fed1fa997c8899d7365fb0f21c0177084fcb8d0561841d2eca753660f63a85"
+      },
+      "use": true,
+      "checked_version": "0.15.48",
+      "checked_commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
+      "checked_on": "2026-11-26"
+    },
+    {
+      "id": "effort-router",
+      "repo": "acc0mplish/Effort-Router",
+      "license": "NONE",
+      "plugin": "",
+      "install": [
+        "hand",
+        "https://github.com/acc0mplish/Effort-Router"
+      ],
+      "call": "agent",
+      "probe": [
+        "skills/effort-router/SKILL.md",
+        "agents/coder-medium.md",
+        "agents/core-xhigh.md",
+        "agents/implement-med.md",
+        "agents/implement-xhigh.md",
+        "agents/ops-supervisor.md",
+        "agents/plan-adversary-xhigh.md",
+        "agents/plan-high.md",
+        "agents/plan-xhigh.md",
+        "agents/review-pr-high.md",
+        "agents/review-pr-xhigh.md",
+        "agents/security-audit.md"
+      ],
+      "read": [],
+      "read_sha256": {},
+      "use": true,
+      "checked_version": "",
+      "checked_commit": "73d3712",
+      "checked_on": "2026-11-26"
+    }
+  ]
+}
