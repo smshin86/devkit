@@ -1,0 +1,541 @@
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.dont_write_bytecode = True
+
+KIT = Path(__file__).resolve().parents[1] / "kit"
+DOCTOR = KIT / "scripts" / "doctor.py"
+TOOLS = KIT / "tools.json"
+
+FAKE = b"zzFAKEvalue9\n"
+SKILL_MD = "---\nname: x\ndescription: y\n---\nbody\n"
+PLUGINS = {"superpowers": "superpowers@claude-plugins-official", "mattpocock-skills": "mattpocock-skills@claude-plugins-official",
+           "pstack": "pstack@cursor-plugins"}
+HEADS = ("## devkit 자신", "## 도구", "## 잰 것", "## 할 일")
+
+
+@pytest.fixture
+def doctor():
+    """들여오기 곁작용(sys.path · sys.modules)을 되돌리며 doctor를 이 프로세스로 불러온다."""
+    saved_path = list(sys.path)
+    saved_mods = {k: sys.modules.get(k) for k in ("doctor", "conduct")}
+    try:
+        spec = importlib.util.spec_from_file_location("doctor_under_test", str(DOCTOR))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        yield mod
+    finally:
+        sys.path[:] = saved_path
+        for k, v in saved_mods.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def real_tools():
+    return json.loads(TOOLS.read_text(encoding="utf-8"))
+
+
+def genv(tmp_path):
+    """모든 subprocess가 쓰는 가짜 환경 — 홈 · git 설정 · 설정 폴더가 전부 tmp_path 아래."""
+    gc = tmp_path / "gitconfig"
+    if not gc.exists():
+        gc.write_text("", encoding="utf-8")
+    return {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"), "CLAUDE_CONFIG_DIR": str(tmp_path / "home" / ".claude"),
+            "GIT_CONFIG_GLOBAL": str(gc), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": str(tmp_path),
+            "GIT_ALLOW_PROTOCOL": "file", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def git(tmp_path, repo, *args):
+    r = subprocess.run(["git", "-C", str(repo), "-c", "user.name=zz", "-c", "user.email=zz@example.org", *args],
+                       env=genv(tmp_path), capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.decode("utf-8")
+
+
+def fake_world(tmp_path):
+    home = tmp_path / "home"; proj = tmp_path / "proj"
+    home.mkdir(); proj.mkdir()
+    return {"tmp": tmp_path, "home": home, "cfg": home / ".claude", "proj": proj, "env": genv(tmp_path)}
+
+
+def fake_repo(tmp_path):
+    """kit/를 tmp_path/repo/kit로 베껴 git 저장소로 만든다."""
+    repo = tmp_path / "repo"
+    shutil.copytree(str(KIT), str(repo / "kit"), ignore=shutil.ignore_patterns("__pycache__"))
+    git(tmp_path, repo, "init", "-q", "-b", "main")
+    git(tmp_path, repo, "add", "-A")
+    git(tmp_path, repo, "commit", "-q", "-m", "init")
+    return repo
+
+
+def kit_copy(tmp_path):
+    k = tmp_path / "k"
+    shutil.copytree(str(KIT), str(k), ignore=shutil.ignore_patterns("__pycache__"))
+    return k
+
+
+def set_market(w, kit, source=None):
+    f = w["cfg"] / "plugins" / "known_marketplaces.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    src = source if source is not None else {"source": "directory", "path": str(kit)}
+    f.write_text(json.dumps({"devkit": {"source": src, "installLocation": str(kit)}}), encoding="utf-8")
+
+
+def write_records(w, plug, recs):
+    f = w["cfg"] / "plugins" / "installed_plugins.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"version": 2, "plugins": {}}
+    data["plugins"].setdefault(plug, []).extend(recs)
+    f.write_text(json.dumps(data), encoding="utf-8")
+
+
+def add_devkit(w, scope="local", project=None, version="0.2.0", install_path=None, make_project=True):
+    ip = install_path if install_path is not None else str(w["cfg"] / "plugins" / "cache" / "devkit" / "devkit" / version)
+    Path(ip).mkdir(parents=True, exist_ok=True)
+    rec = {"scope": scope, "installPath": ip, "version": version, "installedAt": "2026-01-01T00:00:00.000Z",
+           "lastUpdated": "2026-01-01T00:00:00.000Z"}
+    if scope != "user":
+        p = Path(project) if project is not None else w["tmp"] / "old"
+        if make_project:
+            p.mkdir(parents=True, exist_ok=True)
+        rec["projectPath"] = str(p)
+    write_records(w, "devkit@devkit", [rec])
+
+
+def install_tool(w, tool_id, scope="user", project=None, version="1.0.0", sha="a" * 40, files=None):
+    """도구의 probe 파일을 만들고 깔린 기록을 한 줄 더한다. 손 도구는 설정 폴더 아래에만 만든다."""
+    tool = next(t for t in real_tools()["tools"] if t["id"] == tool_id)
+    root = w["cfg"] if tool["plugin"] == "" else w["cfg"] / "plugins" / "cache" / "m" / tool_id / version
+    for rel in tool["probe"]:
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if rel in tool["read"]:
+            f.write_bytes(FAKE)
+        elif rel.endswith("SKILL.md"):
+            f.write_text(SKILL_MD, encoding="utf-8")
+        else:
+            f.write_text("{}\n", encoding="utf-8")
+    for rel, body in (files or {}).items():
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body, encoding="utf-8")
+    if tool["plugin"] == "":
+        return root
+    rec = {"scope": scope, "installPath": str(root), "version": version, "installedAt": "2026-01-01T00:00:00.000Z",
+           "lastUpdated": "2026-01-01T00:00:00.000Z"}
+    if scope != "user":
+        rec["projectPath"] = str(project if project is not None else w["proj"])
+    if sha is not None:
+        rec["gitCommitSha"] = sha
+    write_records(w, tool["plugin"], [rec])
+    return root
+
+
+def snap(d):
+    d = Path(d)
+    return {str(f.relative_to(d)): f.read_bytes() for f in sorted(d.rglob("*"))
+            if f.is_file() and "__pycache__" not in f.parts}
+
+
+def dd(doctor, w, repo, **kw):
+    kw.setdefault("fetch", False)
+    kw.setdefault("env", w["env"])
+    return doctor.diag_data(w["cfg"], w["proj"], w["home"], Path(repo) / "kit", **kw)
+
+
+def repo_version(repo):
+    return json.loads((Path(repo) / "kit" / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+
+
+def cmds(data):
+    return [t["cmd"] for t in data["todo"] if t["cmd"]]
+
+
+def world_with_repo(tmp_path):
+    w = fake_world(tmp_path)
+    repo = fake_repo(tmp_path)
+    set_market(w, repo / "kit")
+    return w, repo
+
+
+# ---------- repo_of ----------
+
+def test_repo_of_requires_devkit_name(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    repo = fake_repo(tmp_path)
+    assert doctor.repo_of(w["cfg"], repo / "kit", env=w["env"]) == repo      # 마켓 줄이 없어도 here가 git 안이면 그 맨 위
+    pj = repo / "kit" / ".claude-plugin" / "plugin.json"
+    pj.write_text(json.dumps({"name": "other", "version": "1.0.0"}), encoding="utf-8")
+    assert doctor.repo_of(w["cfg"], repo / "kit", env=w["env"]) is None
+    set_market(w, repo / "kit")
+    assert doctor.repo_of(w["cfg"], repo / "kit", env=w["env"]) is None
+
+
+def test_repo_of_market_line_wins(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    repo = fake_repo(tmp_path)
+    set_market(w, repo / "kit")
+    k = kit_copy(tmp_path)
+    assert doctor.repo_of(w["cfg"], k, env=w["env"]) == repo
+
+
+# ---------- 깔린 devkit 기록 ----------
+
+def test_diag_old_copy_in_fake_home(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "local", project=tmp_path / "old", version="0.2.0")
+    data = dd(doctor, w, repo)
+    rec = data["self"]["records"][0]
+    assert rec["scope"] == "local" and rec["version"] == "0.2.0"
+    assert rec["where"] == "in-place"            # 마켓 줄이 directory
+    assert rec["reaches"] is False
+    assert data["self"]["repo_version"] == repo_version(repo)
+    todo = [t for t in data["todo"] if t["cmd"] == "claude plugin update devkit@devkit --scope local"]
+    assert len(todo) == 1 and todo[0]["ask"] is True
+    assert "그 프로젝트 폴더에서" in todo[0]["what"] and "old" in todo[0]["what"]
+    assert not any("uninstall" in (t["cmd"] or "") or "uninstall" in t["what"] for t in data["todo"])
+    text = doctor.diag_text(data)
+    assert "0.2.0" in text and repo_version(repo) in text
+    assert str(w["home"]) not in text
+
+
+def test_diag_in_place(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "local", project=w["proj"], version=repo_version(repo), install_path=str(repo / "kit"))
+    data = dd(doctor, w, repo)
+    rec = data["self"]["records"][0]
+    assert rec["where"] == "in-place" and rec["reaches"] is True
+    assert not any("devkit@devkit" in (t["cmd"] or "") for t in data["todo"])
+
+
+def test_diag_where_copy_when_not_directory(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    repo = fake_repo(tmp_path)
+    set_market(w, repo / "kit", source={"source": "github", "repo": "example/devkit"})
+    add_devkit(w, "local", project=w["proj"], version=repo_version(repo))
+    data = dd(doctor, w, repo)
+    assert data["self"]["records"][0]["where"] == "copy"
+
+
+def test_diag_other_project_same_version_no_todo(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "local", project=tmp_path / "other", version=repo_version(repo))
+    data = dd(doctor, w, repo)
+    assert data["self"]["records"][0]["reaches"] is False
+    assert not any("devkit@devkit" in (t["cmd"] or "") for t in data["todo"])
+
+
+def test_diag_old_copy_update_not_uninstall(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "local", project=tmp_path / "other", version="0.1.0")
+    add_devkit(w, "project", project=tmp_path / "other2", version="0.1.0")
+    data = dd(doctor, w, repo)
+    assert cmds(data).count("claude plugin update devkit@devkit --scope local") == 1
+    assert not any("uninstall" in c for c in cmds(data))
+    assert not any("--scope project" in c for c in cmds(data))
+
+
+def test_diag_user_scope_narrow_todo(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "user", version=repo_version(repo))
+    add_devkit(w, "project", project=tmp_path / "pp", version=repo_version(repo))
+    data = dd(doctor, w, repo)
+    un = [t for t in data["todo"] if t["cmd"] == "claude plugin uninstall devkit@devkit --scope user"]
+    assert len(un) == 1 and un[0]["ask"] is True
+    assert not any("--scope project" in c for c in cmds(data))             # project 범위는 알림 줄만
+    notices = data["self"]["notices"]
+    assert any("user" in n for n in notices) and any("project" in n for n in notices)
+    text = doctor.diag_text(data)
+    assert "[승인]" in text
+
+
+def test_diag_gone_project_notice_only(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "local", project=tmp_path / "gone", version="0.1.0", make_project=False)
+    data = dd(doctor, w, repo)
+    assert not any("devkit@devkit" in (t["cmd"] or "") for t in data["todo"])
+    assert any("없" in n for n in data["self"]["notices"])
+
+
+# ---------- 도구 ----------
+
+def test_diag_tools_lines(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "superpowers", version="7.0.2")
+    data = dd(doctor, w, repo)
+    conduct = sys.modules["conduct"]
+    tools = {t["id"]: t for t in data["tools"]}
+    assert list(tools) == ["superpowers", "mattpocock-skills", "pstack", "effort-router"]
+    for t in real_tools()["tools"]:
+        kind, line = conduct.tool_status(t, w["cfg"], w["proj"], w["home"])
+        assert tools[t["id"]]["kind"] == kind and tools[t["id"]]["line"] == line
+    assert [tools[i]["kind"] for i in ("mattpocock-skills", "pstack", "effort-router")] == ["missing"] * 3
+    assert tools["superpowers"]["kind"] == "ok"
+
+
+def test_diag_tool_fields_shown(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "superpowers", scope="local", version="7.0.2", sha="b" * 40)
+    data = dd(doctor, w, repo)
+    t = next(x for x in data["tools"] if x["id"] == "superpowers")
+    assert t["scope"] == "local" and t["version"] == "7.0.2" and t["commit"] == "b" * 40
+    assert t["checked_commit"] == "22f0b463e7a5e579904dd6211a520321035526f7"
+    m = next(x for x in data["tools"] if x["id"] == "pstack")
+    assert m["scope"] == "" and m["version"] == "" and m["commit"] == ""
+    text = doctor.diag_text(data)
+    line = next(l for l in text.splitlines() if l.startswith("- superpowers"))
+    assert "local" in line and "7.0.2" in line and "bbbbbbb" in line and "22f0b46" in line
+
+
+def test_diag_record_todo(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "superpowers", version="7.0.3")
+    data = dd(doctor, w, repo)
+    rec = [t for t in data["todo"] if t["cmd"] and "doctor.py record" in t["cmd"]]
+    assert len(rec) == 1 and rec[0]["ask"] is False
+    assert "[묻지 않음]" in doctor.diag_text(data)
+
+
+def test_diag_no_record_todo_for_agent_only(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "effort-router")
+    data = dd(doctor, w, repo)
+    assert next(t for t in data["tools"] if t["id"] == "effort-router")["kind"] == "ok"
+    assert not any("doctor.py record" in (t["cmd"] or "") for t in data["todo"])
+
+
+def test_diag_missing_tool_cmd_scoped(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    data = dd(doctor, w, repo)
+    t = next(t for t in data["todo"] if t["cmd"] and "claude plugin install pstack@cursor-plugins --scope local" in t["cmd"])
+    assert t["ask"] is True
+    pst = next(x for x in real_tools()["tools"] if x["id"] == "pstack")
+    assert t["cmd"] == " → ".join(pst["install"])
+    assert "enabledPlugins" in t["what"] and "extraKnownMarketplaces" in t["what"]
+    hand = next(t for t in data["todo"] if t["cmd"] == "https://github.com/acc0mplish/Effort-Router")
+    assert hand["ask"] is True and "손으로" in hand["what"]
+
+
+def test_diag_drift_read_diff_todo(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "pstack", version="9.9.9")
+    data = dd(doctor, w, repo)
+    assert next(t for t in data["tools"] if t["id"] == "pstack")["kind"] == "drift"
+    t = next(t for t in data["todo"] if t["cmd"] == "doctor.py read-diff pstack")
+    assert t["ask"] is True
+
+
+def test_diag_update_todo_one_line(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "superpowers", scope="user", version="7.0.2")
+    install_tool(w, "mattpocock-skills", scope="local", version="1.3.1")
+    install_tool(w, "pstack", scope="local", version="0.15.48", files={"hooks/hooks.json": "{}"})
+    install_tool(w, "effort-router")
+    data = dd(doctor, w, repo)
+    ups = [t for t in data["todo"] if t["what"].startswith("깔린 도구 올려 보기")]
+    assert len(ups) == 1
+    up = ups[0]
+    assert up["ask"] is True and up["cmd"] is None and up["what"] == "깔린 도구 올려 보기(3개)"
+    items = {i["id"]: i for i in up["items"]}
+    assert list(items) == ["superpowers", "mattpocock-skills", "pstack"]
+    assert items["pstack"] == {"id": "pstack", "version": "0.15.48", "scope": "local", "hooks": True,
+                               "cmds": ["claude plugin marketplace update cursor-plugins",
+                                        "claude plugin update pstack@cursor-plugins --scope local"]}
+    assert items["superpowers"]["hooks"] is False and items["superpowers"]["scope"] == "user"
+    assert items["superpowers"]["cmds"][0] == "claude plugin marketplace update claude-plugins-official"
+    text = doctor.diag_text(data)
+    assert "깔린 도구 올려 보기(3개)" in text
+    assert "claude plugin update pstack@cursor-plugins --scope local" in text
+
+
+def test_diag_no_update_line_when_nothing_installed(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    data = dd(doctor, w, repo)
+    assert not any(t["what"].startswith("깔린 도구 올려 보기") for t in data["todo"])
+
+
+# ---------- git ----------
+
+def test_diag_no_git(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    k = kit_copy(tmp_path)
+    data = doctor.diag_data(w["cfg"], w["proj"], w["home"], k, fetch=False, env=w["env"])
+    assert data["git"]["git"] == "no-repo"
+    text = doctor.diag_text(data)
+    assert "git 걸음을 건너뜀" in text
+    r = subprocess.run([sys.executable, str(k / "scripts" / "doctor.py"), "diag", "--project", str(w["proj"]), "--no-fetch"],
+                       env=w["env"], capture_output=True, timeout=60, cwd=str(w["proj"]))
+    assert r.returncode == 0 and "git 걸음을 건너뜀" in r.stdout.decode("utf-8")
+
+
+def test_diag_no_remote(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    data = dd(doctor, w, repo)
+    assert data["git"]["git"] == "no-remote"
+    assert not any("doctor.py pull" in (t["cmd"] or "") for t in data["todo"])
+
+
+def with_remote(tmp_path, repo):
+    bare = tmp_path / "bare.git"
+    git(tmp_path, tmp_path, "clone", "-q", "--bare", str(repo), str(bare))
+    git(tmp_path, repo, "remote", "add", "origin", str(bare))
+    git(tmp_path, repo, "fetch", "-q", "origin")
+    git(tmp_path, repo, "branch", "-q", "-u", "origin/main")
+    return bare
+
+
+def test_diag_behind(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    bare = with_remote(tmp_path, repo)
+    other = tmp_path / "other-clone"
+    git(tmp_path, tmp_path, "clone", "-q", str(bare), str(other))
+    (other / "note.txt").write_text("x\n", encoding="utf-8")
+    git(tmp_path, other, "add", "-A")
+    git(tmp_path, other, "commit", "-q", "-m", "more")
+    git(tmp_path, other, "push", "-q", "origin", "main")
+    data0 = dd(doctor, w, repo, fetch=False)        # 받기 전에는 모른다
+    assert data0["git"]["behind"] == 0
+    assert doctor.diag_text(data0).splitlines()[-1] == "망에 나가지 않았습니다."
+    data = dd(doctor, w, repo, fetch=True)
+    assert data["git"]["git"] == "ok" and data["git"]["behind"] == 1 and data["git"]["ahead"] == 0
+    assert data["git"]["upstream"] == "origin/main" and data["git"]["branch"] == "main"
+    pull = [t for t in data["todo"] if t["cmd"] and "doctor.py pull" in t["cmd"]]
+    assert len(pull) == 1 and pull[0]["ask"] is False
+    assert doctor.diag_text(data).splitlines()[-1] == "망에는 devkit 원격만 나갔습니다."
+
+
+def test_diag_fetch_fails(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    with_remote(tmp_path, repo)
+    git(tmp_path, repo, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+    data = dd(doctor, w, repo, fetch=True)
+    assert data["git"]["git"] == "fetch-failed"
+    assert "Traceback" not in doctor.diag_text(data)
+    assert not any("doctor.py pull" in (t["cmd"] or "") for t in data["todo"])
+
+
+def test_git_env_never_prompts(doctor, tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen["env"] = kw.get("env"); seen["argv"] = argv; seen["stdin"] = kw.get("stdin")
+
+        class R:
+            returncode = 0; stdout = ""
+        return R()
+    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
+    doctor._git(tmp_path, "status", env_extra={"HOME": str(tmp_path)})
+    env = seen["env"]
+    assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GCM_INTERACTIVE"] == "never"
+    assert env["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes" and env["HOME"] == str(tmp_path)
+    assert seen["argv"][:3] == ["git", "-C", str(tmp_path)] and seen["stdin"] == subprocess.DEVNULL
+
+
+# ---------- measure ----------
+
+def test_measure_dead_and_stale(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    k = kit_copy(tmp_path)
+    data = json.loads((k / "tools.json").read_text(encoding="utf-8"))
+    extra = dict(next(t for t in data["tools"] if t["id"] == "superpowers"))
+    extra.update({"id": "zz-extra", "plugin": "zz-extra@example", "install": ["claude plugin install zz-extra@example --scope local"],
+                  "checked_on": "2026-01-01"})
+    data["tools"].append(extra)
+    (k / "tools.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    m = doctor.measure(k, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])
+    assert any("zz-extra" in d for d in m["dead"])
+    assert m["stale"] == ["zz-extra"]
+
+
+def test_measure_dead_table_id_and_broken(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    k = kit_copy(tmp_path)
+    md = k / "conduct.md"
+    md.write_text(md.read_text(encoding="utf-8") + "| 6 | 상황 | 쪽 | 방식 | `ghost-tool` | 없음 |\n", encoding="utf-8")
+    root = install_tool(w, "superpowers")
+    (root / "skills" / "writing-plans" / "SKILL.md").unlink()
+    m = doctor.measure(k, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])
+    assert any("ghost-tool" in d for d in m["dead"])
+    assert any("superpowers" in d for d in m["dead"])
+    assert m["stale"] == []
+
+
+def test_measure_hook_ms(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    m = doctor.measure(KIT, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])
+    assert set(m["hook_ms"]) == {"session_start", "conduct"}
+    assert all(isinstance(v, (int, float)) and v >= 0 for v in m["hook_ms"].values())
+    assert m["table_lines"] == len((KIT / "conduct.md").read_text(encoding="utf-8").splitlines())
+    assert m["table_chars"] == len((KIT / "conduct.md").read_text(encoding="utf-8"))
+    assert m["dead"] == [] and m["version_mismatch"] in (True, False)
+
+
+def test_measure_passes_fake_home_to_hooks(doctor, tmp_path, monkeypatch):
+    w = fake_world(tmp_path)
+    calls = []
+    real_run = subprocess.run
+
+    def spy(argv, **kw):
+        calls.append(kw)
+        return real_run(argv, **kw)
+    monkeypatch.setattr(doctor.subprocess, "run", spy)
+    sneaky = dict(w["env"]); sneaky["HOME"] = "/nonexistent-zz"; sneaky["CLAUDE_CONFIG_DIR"] = "/nonexistent-zz/.claude"
+    doctor.measure(KIT, w["cfg"], w["proj"], w["home"], "2026-11-26", env=sneaky)
+    assert len(calls) == 6
+    for kw in calls:
+        assert kw["env"]["HOME"] == str(w["home"]) and kw["env"]["CLAUDE_CONFIG_DIR"] == str(w["cfg"])
+        assert str(kw["cwd"]) == str(w["proj"])
+
+
+def test_diag_over_limit_todo(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    md = repo / "kit" / "conduct.md"
+    md.write_text(md.read_text(encoding="utf-8") + "\n".join("줄 %d" % i for i in range(40)) + "\n", encoding="utf-8")
+    data = dd(doctor, w, repo)
+    t = [t for t in data["todo"] if t["cmd"] is None and "한도" in t["what"]]
+    assert len(t) == 1 and t[0]["ask"] is True
+
+
+# ---------- CLI · 쓰지 않음 ----------
+
+def test_diag_cli(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    r = subprocess.run([sys.executable, str(repo / "kit" / "scripts" / "doctor.py"), "diag", "--project", str(w["proj"]), "--no-fetch"],
+                       env=w["env"], capture_output=True, timeout=60, cwd=str(w["proj"]))
+    out = r.stdout.decode("utf-8")
+    assert r.returncode == 0, r.stderr
+    for h in HEADS:
+        assert h in out
+    assert out.rstrip("\n").splitlines()[-1] == "망에 나가지 않았습니다."
+    assert str(w["home"]) not in out
+
+
+def test_diag_cli_usage_and_shape_unchanged(doctor, tmp_path):
+    r = subprocess.run([sys.executable, str(DOCTOR), "diag", "--bogus"], env=genv(tmp_path), capture_output=True, timeout=60)
+    assert r.returncode == 1 and b"Traceback" not in r.stderr
+    r = subprocess.run([sys.executable, str(DOCTOR), "shape"], env=genv(tmp_path), capture_output=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.decode("utf-8").strip() == "모양 맞음"
+
+
+def test_diag_writes_nothing(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "superpowers", version="7.0.3")
+    install_tool(w, "pstack", scope="local", files={"hooks/hooks.json": "{}"})
+    add_devkit(w, "local", project=tmp_path / "old", version="0.2.0")
+    (w["proj"] / "a.txt").write_text("x\n", encoding="utf-8")
+    before = (snap(w["cfg"]), snap(w["proj"]), snap(repo / "kit"))
+    dd(doctor, w, repo)
+    r = subprocess.run([sys.executable, str(repo / "kit" / "scripts" / "doctor.py"), "diag", "--project", str(w["proj"]), "--no-fetch"],
+                       env=w["env"], capture_output=True, timeout=60, cwd=str(w["proj"]))
+    assert r.returncode == 0
+    assert (snap(w["cfg"]), snap(w["proj"]), snap(repo / "kit")) == before
+    assert git(tmp_path, repo, "status", "--porcelain") == ""
