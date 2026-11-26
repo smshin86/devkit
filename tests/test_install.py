@@ -278,7 +278,7 @@ def test_manifests():
     def m(p):
         return json.loads((KIT / p).read_text(encoding="utf-8"))
     mk, cp = m(".claude-plugin/marketplace.json"), m(".claude-plugin/plugin.json")
-    assert mk["plugins"][0]["version"] == cp["version"] == "0.9.1"
+    assert mk["plugins"][0]["version"] == cp["version"] == "0.10.0"
     assert mk["description"] == mk["plugins"][0]["description"] == cp["description"] == DESC
     assert mk["owner"] == {"name": "devkit"}
     assert set(cp) == {"name", "description", "version"}
@@ -440,3 +440,51 @@ def test_install_update_failure(tmp_path):
     assert r.returncode == 1 and "깔지 못했습니다" in r.stdout
     assert "devkit:doctor" not in r.stdout and "깔았습니다" not in r.stdout
     assert len(log_lines(tmp_path)) == 3
+
+
+def _readme_section(lines, head):
+    start = lines.index(head)
+    nxt = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+    return lines[start:nxt]
+
+
+def test_readme_tools_sections():
+    text = README.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    heads = [x for x in lines if x.startswith("## ")]
+    order = ["## 지우기", "## 도구 붙여 쓰기", "## doctor", "## 새 PC", "## 못 막는 길 — 도구 쪽", "## 여기서는 안 되는 것"]
+    for h in order:
+        assert heads.count(h) == 1, h
+    at = heads.index(order[0])
+    assert heads[at:at + len(order)] == order
+    for s in ("devkit.autopush true", "--scope user", "켤 프로젝트 폴더에서"):
+        assert s in text, s
+    assert "막아 준다" not in text
+    doctor = "\n".join(_readme_section(lines, "## doctor"))
+    assert "한 번 묻는다" in doctor and "화면에만 보인다" in doctor
+
+
+def test_readme_install_paths():
+    text = README.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert "python3 install.py" not in text
+    assert "    python3 <devkit 폴더>/kit/install.py" in _readme_section(lines, "## 깔기")
+    codex = _readme_section(lines, "## Codex")
+    assert "    python3 <devkit 폴더>/kit/install.py --codex-note" in codex
+    assert "다시 넣는다" in "\n".join(codex)
+    rm = _readme_section(lines, "## 지우기")
+    assert "    python3 <devkit 폴더>/kit/install.py --remove" in rm
+    rm_body = "\n".join(rm)
+    assert "claude plugin marketplace remove devkit" in rm_body and "마켓 등록은 남는다" in rm_body
+
+
+def test_glossary_conductor_words():
+    lines = GLOSSARY.read_text(encoding="utf-8").splitlines()
+    finish = next(i for i, x in enumerate(lines) if x.startswith("**끝내기 전 점검**:"))
+    recap = lines.index("### 재기")
+    for word in ("상황표", "도구 목록", "지휘", "doctor"):
+        idx = [i for i, x in enumerate(lines) if x.startswith(f"**{word}**:")]
+        assert len(idx) == 1, word
+        assert lines[idx[0] + 1].strip(), word
+        assert any(x.startswith("_Avoid_:") for x in lines[idx[0] + 2:idx[0] + 4]), word
+        assert finish < idx[0] < recap, word
