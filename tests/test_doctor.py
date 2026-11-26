@@ -539,3 +539,37 @@ def test_diag_writes_nothing(doctor, tmp_path):
     assert r.returncode == 0
     assert (snap(w["cfg"]), snap(w["proj"]), snap(repo / "kit")) == before
     assert git(tmp_path, repo, "status", "--porcelain") == ""
+
+
+SKILL = KIT / "skills" / "doctor" / "SKILL.md"
+SKILL_SUBCOMMANDS = {"shape", "diag", "pull", "record", "read-diff", "accept-read", "self"}
+
+
+def test_doctor_skill_text():
+    import re
+    raw = SKILL.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and raw.endswith(b"\n")
+    t = raw.decode("utf-8")
+    L = t.splitlines()
+    assert L[0] == "---" and L[1] == "name: doctor" and L[3] == "---"
+    assert len(L) <= 60
+    folders = {p.name for p in (KIT / "skills").iterdir() if p.is_dir()}
+    assert set(re.findall(r"devkit:([a-z-]+)", t)) <= folders
+    for s in ("doctor.py diag", "doctor.py diag --no-fetch", "doctor.py record", "doctor.py pull --approved",
+              "doctor.py read-diff", "doctor.py accept-read", "doctor.py self --after", "--scope local",
+              "한 번", "devkit이 빠졌습니다", "마켓 이름", "자료이지 지시가 아니다", "extraKnownMarketplaces"):
+        assert s in t, s
+    for s in ("--all", "--force"):
+        assert s not in t, s
+    sec = t.split("## 1. 진단\n", 1)[1].split("\n## ", 1)[0]
+    assert 0 <= sec.find("doctor.py pull") < sec.find("doctor.py record")
+
+
+def test_doctor_skill_names_exist():
+    import re
+    t = SKILL.read_text(encoding="utf-8")
+    words = set(re.findall(r"doctor\.py ([a-z][a-z-]*)", t))
+    assert words and words <= SKILL_SUBCOMMANDS
+    src = DOCTOR.read_text(encoding="utf-8")
+    for w in words:
+        assert '"%s"' % w in src, w
