@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """devkit을 Claude Code에 깐다. (Codex에는 --codex-note로 규칙 한 장만 넣는다.)
 
-    python3 install.py                깔기 (다시 치면 새 판으로 바꿔 깐다)
-    python3 install.py --codex-note   깔고, Codex의 AGENTS.md에 규칙 한 장을 넣기
-    python3 install.py --remove       지우기 (넣어 둔 규칙 한 장도 같이 지운다)
+켤 프로젝트 폴더에서 친다:
+    python3 <devkit>/kit/install.py                 그 프로젝트에만 · 나만(local) 깔기 — 다시 치면 새 판으로 바꿔 깐다
+    python3 <devkit>/kit/install.py --scope user    이 PC 전체에 깔기(project는 함께 쓰는 사람에게도 간다)
+    python3 <devkit>/kit/install.py --codex-note    깔고, Codex의 AGENTS.md에 규칙 한 장을 넣기
+    python3 <devkit>/kit/install.py --remove        그 범위에서 지우기(넣어 둔 규칙 한 장도 같이 지운다 · 마켓 등록은 남긴다)
 """
 import os
 import shutil
@@ -19,8 +21,50 @@ RULES = Path(HERE) / "rules.md"
 NOTE_BEGIN = "<!-- devkit:begin -->"
 NOTE_END = "<!-- devkit:end -->"
 
-CLAUDE_REMOVE = [["plugin", "uninstall", NAME], ["plugin", "marketplace", "remove", "devkit"]]
-CLAUDE_INSTALL = [["plugin", "marketplace", "add", HERE], ["plugin", "install", NAME]]
+SCOPES = ("user", "project", "local")
+SCOPE_TEXT = {"local": "이 폴더의 프로젝트에만 · 나만", "project": "이 폴더의 프로젝트에 · 함께 쓰는 사람에게도", "user": "이 PC 전체"}
+
+
+def parse_args(args):
+    """(mode, scope) 또는 None. mode는 "install" | "note" | "remove". --scope와 값은 두 낱말, 앞뒤 어디든, 기본 local."""
+    rest = list(args)
+    scope = "local"
+    if "--scope" in rest:
+        i = rest.index("--scope")
+        if rest.count("--scope") != 1 or i + 1 >= len(rest) or rest[i + 1] not in SCOPES:
+            return None
+        scope = rest[i + 1]
+        del rest[i:i + 2]
+    modes = {(): "install", ("--codex-note",): "note", ("--remove",): "remove"}
+    mode = modes.get(tuple(rest))
+    return None if mode is None else (mode, scope)
+
+
+def claude_remove(scope):
+    """그 범위의 기록만 지운다. 마켓 등록은 다른 프로젝트가 쓸 수 있어 남긴다."""
+    return [["plugin", "uninstall", NAME, "--scope", scope]]
+
+
+def claude_install(scope):
+    """마켓에 넣고(이미 있으면 그대로) 깔고 새 판으로 맞춘다. 아무것도 지우지 않는다."""
+    return [["plugin", "marketplace", "add", HERE, "--scope", scope],
+            ["plugin", "install", NAME, "--scope", scope],
+            ["plugin", "update", NAME, "--scope", scope]]
+
+
+def home_dir():
+    return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def where_written(scope):
+    """끝 안내의 「적힌 곳」 글. 홈 아래 폴더는 ~/… 로 줄여 찍는다."""
+    if scope == "user":
+        return "이 PC 전체 설정"
+    cwd = os.path.realpath(os.getcwd())
+    home = os.path.realpath(home_dir())
+    if cwd.startswith(home.rstrip(os.sep) + os.sep):
+        cwd = "~" + cwd[len(home.rstrip(os.sep)):]
+    return f"{cwd}/.claude/" + ("settings.json" if scope == "project" else "settings.local.json")
 
 
 def run(exe, args):
@@ -103,11 +147,17 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     args = sys.argv[1:] if argv is None else list(argv)
-    if args not in ([], ["--codex-note"], ["--remove"]):
+    parsed = parse_args(args)
+    if parsed is None:
         print(__doc__)
         return 1
-    remove_only = args == ["--remove"]
-    want_note = args == ["--codex-note"]
+    mode, scope = parsed
+    remove_only = mode == "remove"
+    want_note = mode == "note"
+    if not remove_only and scope != "user" and os.path.realpath(os.getcwd()) == os.path.realpath(home_dir()):
+        # 홈에서 프로젝트 범위로 깔면 PC 전체가 켜지는 것과 같다
+        print("홈 폴더에서는 프로젝트 범위로 깔지 않습니다 — 프로젝트 폴더에서 치세요.")
+        return 1
     failed = False
     if not remove_only and not RULES.is_file():
         # 규칙 한 장이 없으면 깔아도 대화 시작 때 아무것도 읽히지 않는다 — 깔았다고 말하지 않는다
@@ -118,15 +168,16 @@ def main(argv=None):
     claude_ok = False
     note_ok = False
     if claude:
-        # 다시 깔 때는 전에 깐 것이 없어 실패하는 것이 정상이라, 지우기 결과는 --remove일 때만 본다
-        removed = [run(claude, a) for a in CLAUDE_REMOVE]
         if remove_only:
-            if removed[0][0]:
+            ok, out = run(claude, claude_remove(scope)[0])
+            if ok:
                 print("Claude Code: 지웠습니다.")
             else:
-                print(f"Claude Code: 지운 것이 없습니다. 깔려 있지 않았거나 지우지 못했습니다.\n{removed[0][1]}")
+                print(f"Claude Code: 지운 것이 없습니다. 깔려 있지 않았거나 지우지 못했습니다.\n{out}")
+            print("마켓 등록은 남겨 둡니다(다른 프로젝트가 쓰고 있을 수 있습니다). "
+                  "이 PC에서 devkit을 다 지우려면: `claude plugin marketplace remove devkit` — 모든 프로젝트의 devkit이 함께 빠집니다.")
         else:
-            for a in CLAUDE_INSTALL:
+            for a in claude_install(scope):
                 ok, out = run(claude, a)
                 if not ok:
                     failed = True
@@ -134,6 +185,8 @@ def main(argv=None):
                     break
             else:
                 print("Claude Code: 깔았습니다.")
+                print(f"범위: {scope} — {SCOPE_TEXT[scope]}")
+                print(f"적힌 곳: {where_written(scope)}")
                 claude_ok = True
     else:
         print("Claude Code: claude 명령을 찾지 못해 건너뜁니다.")
@@ -176,8 +229,10 @@ def main(argv=None):
     if not remove_only and not failed:
         if claude_ok or note_ok:
             print("새 대화를 열면 적용됩니다. 따로 부를 필요 없이 평소처럼 요청하면 됩니다.")
-        if args == [] and codex:
-            print("Codex에서도 쓰려면 python3 install.py --codex-note 로 규칙 한 장을 Codex의 AGENTS.md에 넣습니다.")
+        if claude_ok:
+            print("새 대화에서 `devkit:doctor`를 한 번 돌리면 도구를 맞춥니다.")
+        if mode == "install" and codex:
+            print(f"Codex에서도 쓰려면 python3 {HERE}/install.py --codex-note 로 규칙 한 장을 Codex의 AGENTS.md에 넣습니다.")
     return 1 if failed else 0
 
 

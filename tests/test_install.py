@@ -57,8 +57,8 @@ def test_install_runs_claude_only(tmp_path):
     r = inst(env=make_env(tmp_path))
     assert r.returncode == 0, r.stdout + r.stderr
     assert log_lines(tmp_path) == [
-        "claude plugin uninstall devkit@devkit", "claude plugin marketplace remove devkit",
-        f"claude plugin marketplace add {KIT}", "claude plugin install devkit@devkit"]
+        f"claude plugin marketplace add {KIT} --scope local", "claude plugin install devkit@devkit --scope local",
+        "claude plugin update devkit@devkit --scope local"]
     assert "Claude Code: 깔았습니다." in r.stdout and "--codex-note" in r.stdout
     assert not agents_path(tmp_path).exists()
 
@@ -218,8 +218,7 @@ def test_unwritable_agents_reported(tmp_path, flag):
 def test_remove_runs_claude_remove_only(tmp_path):
     r = inst("--remove", env=make_env(tmp_path))
     assert r.returncode == 0
-    assert log_lines(tmp_path) == [
-        "claude plugin uninstall devkit@devkit", "claude plugin marketplace remove devkit"]
+    assert log_lines(tmp_path) == ["claude plugin uninstall devkit@devkit --scope local"]
     assert not (tmp_path / "codex").exists()
     assert "--codex-note" not in r.stdout
 
@@ -338,3 +337,106 @@ def test_readme_finish_section_says_commands_and_limits():
         assert s in body, s
     assert "AI가 파일 고치기 도구(Write·Edit)로 직접 고친 것만 센다" not in body
     assert len(sec) <= 10
+
+
+@pytest.mark.parametrize("args,scope", [
+    ([], "local"), (["--scope", "user"], "user"), (["--scope", "project"], "project"),
+    (["--codex-note", "--scope", "local"], "local"), (["--scope", "user", "--codex-note"], "user")])
+def test_scope_logged(tmp_path, args, scope):
+    r = inst(*args, env=make_env(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log_lines(tmp_path)
+    assert len(lines) == 3 and all(x.endswith(f" --scope {scope}") for x in lines)
+    assert [x.split()[2] for x in lines] == ["marketplace", "install", "update"]
+    assert not [x for x in lines if "uninstall" in x or "marketplace remove" in x]
+
+
+@pytest.mark.parametrize("args,scope", [
+    (["--remove"], "local"), (["--remove", "--scope", "user"], "user"), (["--scope", "project", "--remove"], "project")])
+def test_remove_scope(tmp_path, args, scope):
+    r = inst(*args, env=make_env(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log_lines(tmp_path) == [f"claude plugin uninstall devkit@devkit --scope {scope}"]
+
+
+def test_remove_keeps_market(tmp_path):
+    r = inst("--remove", env=make_env(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not [x for x in log_lines(tmp_path) if "marketplace remove" in x]
+    assert "마켓 등록은 남겨 둡니다" in r.stdout and "claude plugin marketplace remove devkit" in r.stdout
+
+
+@pytest.mark.parametrize("args", [
+    ["--scope"], ["--scope", "all"], ["--scope=local"], ["--scope", "local", "--scope", "user"],
+    ["--scope", "local", "--codex-note", "--remove"], ["local"]])
+def test_bad_scope_args(tmp_path, args):
+    r = inst(*args, env=make_env(tmp_path))
+    assert r.returncode == 1 and "--codex-note" in r.stdout
+    assert not (tmp_path / "log").exists()
+
+
+@pytest.mark.parametrize("args,rc", [([], 1), (["--scope", "project"], 1), (["--codex-note"], 1), (["--scope", "user"], 0)])
+def test_scope_refuses_home(tmp_path, args, rc):
+    e = make_env(tmp_path)
+    Path(e["HOME"]).mkdir()
+    r = subprocess.run([sys.executable, str(SCRIPT), *args], env=e, cwd=e["HOME"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == rc, r.stdout + r.stderr
+    if rc:
+        assert "홈 폴더에서는" in r.stdout
+        assert not (tmp_path / "log").exists() and not agents_path(tmp_path).exists()
+    else:
+        assert len(log_lines(tmp_path)) == 3
+
+
+def test_remove_allowed_at_home(tmp_path):
+    e = make_env(tmp_path)
+    Path(e["HOME"]).mkdir()
+    r = subprocess.run([sys.executable, str(SCRIPT), "--remove"], env=e, cwd=e["HOME"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log_lines(tmp_path) == ["claude plugin uninstall devkit@devkit --scope local"]
+
+
+def test_install_says_scope_and_doctor(tmp_path):
+    r = inst(env=make_env(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Claude Code: 깔았습니다." in r.stdout
+    assert "범위: local — 이 폴더의 프로젝트에만 · 나만" in r.stdout
+    assert "적힌 곳:" in r.stdout and "settings.local.json" in r.stdout
+    assert "`devkit:doctor`를 한 번 돌리면 도구를 맞춥니다" in r.stdout
+
+
+def test_codex_hint_with_scope(tmp_path):
+    r = inst("--scope", "local", env=make_env(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"python3 {KIT}/install.py --codex-note" in r.stdout
+
+
+@pytest.mark.parametrize("tools", [("claude", "codex"), ("codex",)])
+def test_doctor_line_only_when_installed(tmp_path, tools):
+    r = inst(env=make_env(tmp_path, tools=tools, rc=1))
+    assert "devkit:doctor" not in r.stdout
+
+
+def test_no_module_command_lists():
+    assert not hasattr(install, "CLAUDE_INSTALL") and not hasattr(install, "CLAUDE_REMOVE")
+
+
+def test_reinstall_no_remove(tmp_path):
+    e = make_env(tmp_path)
+    assert inst(env=e).returncode == 0 and inst(env=e).returncode == 0
+    lines = log_lines(tmp_path)
+    assert len(lines) == 6 and not [x for x in lines if "uninstall" in x or "marketplace remove" in x]
+
+
+def test_install_update_failure(tmp_path):
+    e = make_env(tmp_path)
+    exe = tmp_path / "bin" / "claude"
+    exe.write_text('#!/bin/sh\nprintf \'%s %s\\n\' "$(basename "$0")" "$*" >> "$FAKE_LOG"\n'
+                   'if [ "$2" = "update" ]; then exit 1; fi\nexit 0\n', encoding="utf-8")
+    exe.chmod(0o755)
+    r = inst(env=e)
+    assert r.returncode == 1 and "깔지 못했습니다" in r.stdout
+    assert "devkit:doctor" not in r.stdout and "깔았습니다" not in r.stdout
+    assert len(log_lines(tmp_path)) == 3
