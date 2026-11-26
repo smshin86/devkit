@@ -138,14 +138,34 @@ def test_add_crlf_file(doctor, tmp_path, env):
 
 
 def test_add_from_subfolder(doctor, tmp_path, env):
+    # 더 큰 저장소의 하위 폴더 프로젝트: 맨 위에 넣으면 그 저장소의 다른 프로젝트에도 읽히므로 한 바이트도 쓰지 않고 멈춘다
     p = mkgit(tmp_path, env)
     sub = p / "a" / "b"
     sub.mkdir(parents=True)
+    ex = exclude_bytes(p)
     rc, text = doctor.note_add(sub)
-    assert rc == 0, text
-    assert (p / "CLAUDE.local.md").read_bytes() == block(doctor)
+    assert rc == 1, text
+    assert "하위 폴더" in text
+    assert not (p / "CLAUDE.local.md").exists()
     assert not (sub / "CLAUDE.local.md").exists()
-    assert exclude_count(p) == 1
+    assert exclude_bytes(p) == ex
+
+
+def test_add_refuses_home(doctor, tmp_path, env, monkeypatch):
+    home = tmp_path / "home"
+    git(env, home, "init", "-q", "-b", "main")             # 홈이 git 저장소인 꼴
+    ex = exclude_bytes(home)
+    rc, text = doctor.note_add(home)
+    assert rc == 1 and "홈 폴더에는 넣지 않습니다" in text, text
+    assert not (home / "CLAUDE.local.md").exists()
+    assert exclude_bytes(home) == ex
+    plain_home = tmp_path / "home2"                       # 홈이 git이 아닌 꼴
+    plain_home.mkdir()
+    monkeypatch.setenv("HOME", str(plain_home))
+    rc, text = doctor.note_add(plain_home)
+    assert rc == 1 and "홈 폴더에는 넣지 않습니다" in text, text
+    assert not (plain_home / "CLAUDE.local.md").exists()
+    assert not (plain_home / ".git").exists()
 
 
 def test_add_not_git(doctor, tmp_path, env, monkeypatch):
@@ -267,6 +287,39 @@ def test_remove_exact(doctor, tmp_path, env):
     assert f.read_bytes() == before
 
 
+def test_remove_refuses_subfolder(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    assert doctor.note_add(p)[0] == 0
+    sub = p / "a"
+    sub.mkdir()
+    f = p / "CLAUDE.local.md"
+    before = f.read_bytes()
+    assert before == block(doctor)
+    ex = exclude_bytes(p)
+    rc, text = doctor.note_remove(sub)
+    assert rc == 1 and "하위 폴더" in text, text
+    assert f.read_bytes() == before
+    assert exclude_bytes(p) == ex
+    assert not (sub / "CLAUDE.local.md").exists()
+
+
+def test_remove_refuses_home(doctor, tmp_path, env):
+    home = tmp_path / "home"
+    (home / "CLAUDE.local.md").write_bytes(block(doctor))
+    rc, text = doctor.note_remove(home)
+    assert rc == 1 and "홈 폴더에는 넣지 않습니다" in text, text
+    assert (home / "CLAUDE.local.md").read_bytes() == block(doctor)
+
+
+def test_remove_keeps_bom(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    f = p / "CLAUDE.local.md"
+    f.write_bytes(b"\xef\xbb\xbf" + block(doctor) + b"rest\n")
+    rc, text = doctor.note_remove(p)
+    assert rc == 0, text
+    assert f.read_bytes() == b"\xef\xbb\xbf" + b"rest\n"
+
+
 def test_remove_crlf_body(doctor, tmp_path, env):
     p = mkgit(tmp_path, env)
     f = p / "CLAUDE.local.md"
@@ -347,6 +400,21 @@ def test_show_writes_nothing(doctor, tmp_path, env):
     assert not (fresh / "CLAUDE.local.md").exists()
 
 
+def test_show_says_why_subfolder(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    sub = p / "a"
+    sub.mkdir()
+    before = snap(p)
+    ex = exclude_bytes(p)
+    text = doctor.note_show(sub)
+    lines = [ln for ln in text.splitlines() if ln.startswith("넣지 않는 까닭")]
+    assert len(lines) == 1 and "하위 폴더" in lines[0], text
+    assert snap(p) == before and exclude_bytes(p) == ex
+    text = doctor.note_show(tmp_path / "home")
+    assert "넣지 않는 까닭: 홈 폴더에는 넣지 않습니다" in text
+    assert "넣지 않는 까닭" not in doctor.note_show(p)
+
+
 # ---------- 상수 · 글 ----------
 
 def test_past_has_current(doctor):
@@ -388,6 +456,15 @@ def test_readme_note_line():
     for s in ("CLAUDE.local.md", "넣은 그대로일 때만 뺀다", "AGENTS.md"):
         assert s in body, s
     assert "막아 준다" not in "\n".join(lines)
+
+
+def test_readme_doctor_two_unasked_and_scope_line():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    start = lines.index("## doctor")
+    nxt = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+    body = "\n".join(lines[start:nxt])
+    assert "묻지 않고 하는 것은 둘이다" in body
+    assert "프로젝트가 더 큰 저장소의 하위 폴더이거나 홈 폴더이면 넣지 않는다." in body
 
 
 # ---------- 명령줄 ----------

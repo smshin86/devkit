@@ -247,7 +247,7 @@ def test_diag_old_copy_update_not_uninstall(doctor, tmp_path):
 def test_diag_user_scope_narrow_todo(doctor, tmp_path):
     w, repo = world_with_repo(tmp_path)
     add_devkit(w, "user", version=repo_version(repo))
-    add_devkit(w, "project", project=tmp_path / "pp", version=repo_version(repo))
+    add_devkit(w, "project", project=w["proj"], version=repo_version(repo))     # 이 프로젝트에 닿는 project 기록
     data = dd(doctor, w, repo)
     un = [t for t in data["todo"] if t["cmd"] == "claude plugin uninstall devkit@devkit --scope user"]
     assert len(un) == 1 and un[0]["ask"] is True
@@ -256,6 +256,49 @@ def test_diag_user_scope_narrow_todo(doctor, tmp_path):
     assert any("user" in n for n in notices) and any("project" in n for n in notices)
     text = doctor.diag_text(data)
     assert "[승인]" in text
+
+
+def _uninstall_todos(data):
+    return [t for t in data["todo"] if t["cmd"] == "claude plugin uninstall devkit@devkit --scope user"]
+
+
+def test_diag_user_only_no_uninstall(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "user", version=repo_version(repo))
+    data = dd(doctor, w, repo)
+    assert _uninstall_todos(data) == []
+    assert not any("uninstall" in (t["cmd"] or "") or "uninstall" in t["what"] for t in data["todo"])
+    notices = [n for n in data["self"]["notices"] if "user" in n]
+    assert notices and all("알림만" in n and "두 번" not in n for n in notices)
+    assert "두 번" not in doctor.diag_text(data)
+
+
+def test_diag_user_with_reaching_local_uninstall(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "user", version=repo_version(repo))
+    add_devkit(w, "local", project=w["proj"], version=repo_version(repo))
+    data = dd(doctor, w, repo)
+    un = _uninstall_todos(data)
+    assert len(un) == 1 and un[0]["ask"] is True
+    assert any("두 번" in n for n in data["self"]["notices"])
+
+
+def test_diag_user_with_other_project_local_no_uninstall(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "user", version=repo_version(repo))
+    add_devkit(w, "local", project=tmp_path / "other", version=repo_version(repo))
+    data = dd(doctor, w, repo)
+    assert _uninstall_todos(data) == []
+    assert all("두 번" not in n for n in data["self"]["notices"] if "user" in n)
+
+
+def test_diag_user_with_gone_local_no_uninstall(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "user", version=repo_version(repo))
+    add_devkit(w, "local", project=w["proj"], version=repo_version(repo))
+    shutil.rmtree(str(w["proj"]))                                         # 기록의 프로젝트 폴더가 없어짐(gone)
+    data = dd(doctor, w, repo)
+    assert _uninstall_todos(data) == []
 
 
 def test_diag_gone_project_notice_only(doctor, tmp_path):
@@ -573,3 +616,11 @@ def test_doctor_skill_names_exist():
     src = DOCTOR.read_text(encoding="utf-8")
     for w in words:
         assert '"%s"' % w in src, w
+
+
+def test_doctor_skill_self_steps():
+    t = SKILL.read_text(encoding="utf-8")
+    assert "지금 프로젝트 폴더에서 `doctor.py self`를 돌려 그 글을 보고에 옮긴다" in t
+    assert "새 대화부터 적용됩니다」라고 한 때에만" in t
+    assert "올리는 명령을 보였으면 그 명령을 그대로 옮긴다" in t
+    assert "끝남 값 1" in t

@@ -192,6 +192,46 @@ def test_shape_never_raises(x):
     assert isinstance(out, list) and out
 
 
+SP_TAIL = "claude plugin install superpowers@claude-plugins-official --scope local"
+PS_TAIL = "claude plugin install pstack@cursor-plugins --scope local"
+SP_ADD = "claude plugin marketplace add anthropics/claude-plugins-official --scope local"
+PS_ADD = "claude plugin marketplace add cursor/plugins --scope local"
+
+
+def _other_market(d):
+    d["tools"][2]["plugin"] = "pstack@other-market"
+    d["tools"][2]["install"] = ["claude plugin marketplace add other/x --scope local",
+                                "claude plugin install pstack@other-market --scope local"]
+
+
+ADD_MUTATIONS = {
+    "evil-org": _set(0, "install", ["claude plugin marketplace add evil-org/evil --scope local", SP_TAIL]),
+    "dotdot": _set(0, "install", ["claude plugin marketplace add ../.. --scope local", SP_TAIL]),
+    "dot-slash": _set(0, "install", ["claude plugin marketplace add ./x --scope local", SP_TAIL]),
+    "add-twice": _set(0, "install", [SP_ADD, SP_ADD, SP_TAIL]),
+    "add-two-origins": _set(2, "install", [PS_ADD, "claude plugin marketplace add other/x --scope local", PS_TAIL]),
+    "other-markets-origin": _set(2, "install", [SP_ADD, PS_TAIL]),
+    "order-swapped": _set(0, "install", [SP_TAIL, SP_ADD]),
+    "unlisted-market-add": _other_market,
+}
+
+
+@pytest.mark.parametrize("name", list(ADD_MUTATIONS))
+def test_install_add_bound_to_market(name):
+    data = copy.deepcopy(real())
+    ADD_MUTATIONS[name](data)
+    assert doctor.check_shape(data) != []
+
+
+def test_install_add_allowed_forms():
+    data = copy.deepcopy(real())
+    assert doctor.check_shape(data) == []
+    _set(0, "install", [SP_TAIL])(data)                          # add 줄 없이 꼬리만도 된다
+    _set(2, "install", [PS_ADD, PS_TAIL])(data)
+    assert doctor.check_shape(data) == []
+    assert doctor.ADD_ORIGINS == {"claude-plugins-official": "anthropics/claude-plugins-official", "cursor-plugins": "cursor/plugins"}
+
+
 def test_facts_only():
     old = real()
     new = copy.deepcopy(old); new["tools"][0]["checked_on"] = "2026-12-01"

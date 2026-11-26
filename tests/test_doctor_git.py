@@ -368,6 +368,79 @@ def test_record_commit_fails_restores(tmp_path):
     assert "커밋하지 못했습니다" in out
 
 
+def test_record_staged_tools_stops(tmp_path):
+    w = ready(tmp_path)
+    head_bytes = tools_bytes(w)
+    data = json.loads(head_bytes.decode("utf-8"))
+    tool_of(data, "superpowers")["license"] = "Zzz"
+    tools_path(w).write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    git(w, w["repo"], "add", "kit/tools.json")
+    tools_path(w).write_bytes(head_bytes)                         # 작업 파일만 HEAD 내용으로 되돌림 → status는 MM
+    assert git(w, w["repo"], "status", "--porcelain", "--", "kit/tools.json").startswith("MM")
+    cached = git(w, w["repo"], "diff", "--cached")
+    assert cached != ""
+    n, r = count(w), remote_head(w)
+    rc, out, err = run(w, "record", "--today", "2026-11-27")
+    assert rc == 1 and "커밋하지 않은 손질이 있습니다" in out, out
+    assert git(w, w["repo"], "diff", "--cached") == cached
+    unchanged(w, head_bytes, n, r)
+
+
+def test_record_empty_commit_not_written(doctor, tmp_path):
+    w = world(tmp_path)
+    install(w, "superpowers", version="7.0.2", sha=None)          # 깔린 기록에 gitCommitSha가 없음 · 판은 확인한 판과 같음
+    data = json.loads(tools_bytes(w).decode("utf-8"))
+    assert tool_of(data, "superpowers")["checked_commit"] != ""
+    assert doctor.plan_record(data, w["cfg"], w["proj"], w["home"], "2026-11-27") is None
+
+
+def test_record_push_skipped_when_hook_changes_non_facts(tmp_path):
+    w = ready(tmp_path)
+    hook = w["repo"] / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nsed -i 's/\"license\": \"MIT\"/\"license\": \"Zzz\"/' kit/tools.json\ngit add kit/tools.json\n", encoding="utf-8")
+    os.chmod(str(hook), 0o755)
+    n, r = count(w), remote_head(w)
+    rc, out, err = run(w, "record", "--today", "2026-11-27")
+    assert count(w) == n + 1, out                                  # 훅이 바꾼 채로 커밋은 되었다
+    assert git(w, w["repo"], "show", "HEAD:kit/tools.json").count('"Zzz"') >= 1, "훅이 이 커밋 길에서 먹지 않음"
+    assert rc == 1 and "푸시하지 않았습니다: 커밋에 사실 칸 밖이 바뀜" in out, out
+    assert remote_head(w) == r
+
+
+def test_swap_tools_atomic_failure_leaves_original(doctor, tmp_path, monkeypatch):
+    d = tmp_path / "swap"
+    d.mkdir()
+    path = d / "tools.json"
+    old_bytes = b'{"keep": 1}\n'
+    path.write_bytes(old_bytes)
+
+    def boom(*a, **k):
+        raise OSError("zz")
+
+    monkeypatch.setattr(os, "replace", boom)
+    new = json.loads(tools_bytes_of_kit())
+    assert doctor._swap_tools(path, old_bytes, new, lambda again: True) is False
+    assert path.read_bytes() == old_bytes
+    assert sorted(x.name for x in d.iterdir()) == ["tools.json"]
+
+
+def test_swap_tools_atomic_success_leaves_no_temp(doctor, tmp_path):
+    d = tmp_path / "swap"
+    d.mkdir()
+    path = d / "tools.json"
+    old_bytes = tools_bytes_of_kit()
+    path.write_bytes(old_bytes)
+    new = json.loads(old_bytes)
+    new["tools"][0]["checked_on"] = "2026-11-27"
+    assert doctor._swap_tools(path, old_bytes, new, lambda again: True) is True
+    assert json.loads(path.read_bytes()) == new
+    assert sorted(x.name for x in d.iterdir()) == ["tools.json"]
+
+
+def tools_bytes_of_kit():
+    return (KIT / "tools.json").read_bytes()
+
+
 def test_record_nothing_to_do(tmp_path):
     w = ready(tmp_path, version="7.0.2", sha="a" * 40)
     b, n, r = tools_bytes(w), count(w), remote_head(w)
@@ -474,6 +547,22 @@ def test_pull_other_files_needs_approval(tmp_path, path):
     else:
         assert not any("[훅 코드]" in ln for ln in lines)
     assert out.splitlines()[-1] == "승인되면: doctor.py pull --approved " + remote_head(w)
+
+
+def test_pull_rename_shows_original_name(tmp_path):
+    w = pull_world(tmp_path)
+    before = head(w)
+    other = w["other"]
+    subprocess.run(["git", "clone", "-q", str(w["remote"]), str(other)], env=w["env"], check=True, timeout=60)
+    git(w, other, "mv", "kit/scripts/conduct.py", "moved-away.txt")
+    git(w, other, "commit", "-q", "-m", "mv")
+    git(w, other, "push", "-q", "origin", "HEAD:main")
+    rc, out, err = run(w, "pull")
+    assert rc == 2, out
+    assert head(w) == before
+    lines = [ln for ln in out.splitlines() if "kit/scripts/conduct.py" in ln]
+    assert lines and all(ln.startswith("[훅 코드]") for ln in lines), out
+    assert "moved-away.txt" in out
 
 
 def _edit_license(d):
@@ -609,38 +698,51 @@ def repo_ver(w):
     return json.loads((w["repo"] / "kit" / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
 
 
-def test_self_in_place(tmp_path):
+def self_in_proc(doctor, w):
+    return doctor.self_check(w["cfg"], w["proj"], w["repo"] / "kit", w["home"], w["env"])
+
+
+def test_in_place_live_default_false(doctor):
+    assert doctor.IN_PLACE_LIVE is False
+
+
+def test_self_in_place(doctor, tmp_path, monkeypatch):
     w = world(tmp_path)
     set_market(w)
     add_devkit(w, "local", version=repo_ver(w))
-    rc, out, err = run(w, "self")
-    assert rc == 0, out
-    assert "새 대화부터 적용됩니다" in out
-    assert "claude plugin update" not in out
+    monkeypatch.setattr(doctor, "IN_PLACE_LIVE", True)
+    rc, text = self_in_proc(doctor, w)
+    assert rc == 0, text
+    assert "새 대화부터 적용됩니다" in text
+    assert "claude plugin update" not in text
 
 
-def test_self_in_place_version_differs(tmp_path):
+def test_self_in_place_version_differs(doctor, tmp_path, monkeypatch):
     w = world(tmp_path)
     set_market(w)
     add_devkit(w, "local", version="0.0.1")
-    rc, out, err = run(w, "self")
-    assert rc == 2, out
-    assert "새 대화부터 적용됩니다" in out
-    assert "claude plugin update devkit@devkit --scope local" in out
-    assert "--scope user" not in out and "uninstall" not in out
+    monkeypatch.setattr(doctor, "IN_PLACE_LIVE", True)
+    rc, text = self_in_proc(doctor, w)
+    assert rc == 2, text
+    assert "새 대화부터 적용됩니다" in text
+    assert "claude plugin update devkit@devkit --scope local" in text
+    assert "--scope user" not in text and "uninstall" not in text
 
 
-def test_self_in_place_not_live(doctor, tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", ["same", "0.0.1"])
+def test_self_in_place_not_live(doctor, tmp_path, monkeypatch, version):
     w = world(tmp_path)
     set_market(w)
-    add_devkit(w, "local", version=repo_ver(w))
+    add_devkit(w, "local", version=repo_ver(w) if version == "same" else version)
     monkeypatch.setattr(doctor, "IN_PLACE_LIVE", False)
-    rc, text = doctor.self_check(w["cfg"], w["proj"], w["repo"] / "kit", w["home"], w["env"])
-    assert rc == 2
+    rc, text = self_in_proc(doctor, w)
+    assert rc == 2, text
+    assert "적용 여부를 확인하지 못했습니다" in text
+    assert "마켓 폴더에서 바로 도는 Claude Code면 새 대화부터 적용되고" in text
+    assert "판 번호를 올린 뒤 아래 명령을 쳐야 반영됩니다" in text
     assert "claude plugin update devkit@devkit --scope local" in text
-    monkeypatch.setattr(doctor, "IN_PLACE_LIVE", True)
-    rc, text = doctor.self_check(w["cfg"], w["proj"], w["repo"] / "kit", w["home"], w["env"])
-    assert rc == 0
+    assert "새 대화부터 적용됩니다" not in text
+    assert "--scope user" not in text and "uninstall" not in text
 
 
 def test_self_after_missing(tmp_path):

@@ -30,12 +30,13 @@ RE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 RE_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 RE_LICENSE = re.compile(r"[A-Za-z0-9.+-]{1,40}")
 RE_PLUGIN = re.compile(r"[a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*")
-RE_ADD = re.compile(r"claude plugin marketplace add [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ --scope local")
 RE_PROBE = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 RE_SHA = re.compile(r"[0-9a-f]{64}")
 RE_VERSION = re.compile(r"[A-Za-z0-9._+-]{0,40}")
 RE_COMMIT = re.compile(r"[0-9a-f]{7,40}")
 RE_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+ADD_ORIGINS = {"claude-plugins-official": "anthropics/claude-plugins-official", "cursor-plugins": "cursor/plugins"}   # 마켓 이름 → 허용하는 add 원본
 
 SCOPES = ("local", "project", "user")
 LIMIT_LINES = 30          # 상황표 줄 수 한도
@@ -99,11 +100,15 @@ def _check_tool(t, n):
                 out.append("%s: 손 도구의 install은 [\"hand\", 저장소 주소]여야 함" % tag)
         else:
             tail = "claude plugin install " + plugin + " --scope local"
+            origin = ADD_ORIGINS.get(plugin.split("@", 1)[1])
+            add = None if origin is None else "claude plugin marketplace add " + origin + " --scope local"
             for line in install:
-                if not (RE_ADD.fullmatch(line) or line == tail):
-                    out.append("%s: install 줄 꼴이 틀림(--scope local 꼬리 필요): %s" % (tag, line[:80]))
+                if not (line == add or line == tail):
+                    out.append("%s: install 줄 꼴이 틀림(--scope local 꼬리 필요 · add는 그 마켓의 허용 원본만): %s" % (tag, line[:80]))
             if install[-1] != tail:
                 out.append("%s: install 마지막 줄이 %s 가 아님" % (tag, tail))
+            elif install != [tail] and install != [add, tail]:
+                out.append("%s: install이 [꼬리] 또는 [그 마켓의 add 한 줄, 꼬리]가 아님" % tag)
     call = t["call"]
     if not _is_str(call) or call not in CALLS:
         out.append("%s: call이 %s 가운데 하나가 아님" % (tag, "/".join(CALLS)))
@@ -288,6 +293,11 @@ def _shown(p, home):
     return _conduct().show_path(Path(p), None if home is None else Path(home))
 
 
+def _user_overlaps(records):
+    """user 기록과 함께, 이 프로젝트에 닿는(없어지지 않은) local·project 기록이 있는가 — 그때만 훅이 두 번 돈다."""
+    return any(r["scope"] in ("local", "project") and r["reaches"] and not r["gone"] for r in records)
+
+
 def self_state(cfg, project, here, home=None, env=None):
     """devkit 자신의 상태(읽기만). records[].where는 마켓 줄의 source가 directory이면 in-place, 아니면 copy."""
     c = _conduct()
@@ -323,7 +333,10 @@ def self_state(cfg, project, here, home=None, env=None):
                             "reaches": c.reaches(rec, project), "gone": gone})
     for r in records:
         if r["scope"] == "user":
-            notices.append("devkit이 PC 전체(user 범위)로 켜져 있음 — 훅이 두 번 돌 수 있음")
+            if _user_overlaps(records):
+                notices.append("devkit이 PC 전체(user 범위)로 켜져 있음 — 훅이 두 번 돌 수 있음")
+            else:
+                notices.append("devkit이 PC 전체(user 범위)로 켜져 있음 — 알림만")
         elif r["scope"] == "project":
             notices.append("devkit이 project 범위 기록으로 있음(%s) — 알림만, 명령은 권하지 않음" % (r["project"] or "자리를 보일 수 없음"))
         if r["gone"]:
@@ -479,6 +492,8 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
     for r in me["records"]:
         if r["scope"] == "user" and not seen_user:
             seen_user = True
+            if not _user_overlaps(me["records"]):
+                continue
             todo.append({"ask": True, "what": "devkit이 PC 전체(user 범위)로 켜져 있음 — 훅이 두 번 돌 수 있어 범위를 좁힌다",
                          "cmd": "claude plugin uninstall devkit@devkit --scope user"})
         elif r["scope"] == "local" and not r["gone"] and repo_ver != "" and r["version"] != repo_ver:
@@ -632,8 +647,8 @@ def _diag_main(argv):
 
 # ---------- 쓰는 갈래: pull · record · read-diff · accept-read · self ----------
 
-# directory 마켓의 훅이 마켓 폴더에서 바로 돈다고 볼 때 True. 사본에서 돈다고 확인되면 False로.
-IN_PLACE_LIVE = True
+# directory 마켓의 훅이 마켓 폴더에서 바로 도는 것이 이 PC에서 확인되면 True. 확인 전에는 False(늘 올리는 명령을 보인다 — 다시 쳐도 해가 없다).
+IN_PLACE_LIVE = False
 
 RE_HEX40 = re.compile(r"[0-9a-f]{40}")
 RE_REMOTE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
@@ -747,7 +762,7 @@ def pull(repo, approved=None, env=None):
         return (0, "뒤진 것 없음")
     if approved is not None and approved != u:
         return (1, "보인 뒤에 원격이 또 바뀌었습니다")
-    rc, raw = _git(repo, "diff", "--name-only", "-z", "HEAD.." + u, "--", env_extra=env)
+    rc, raw = _git(repo, "diff", "--name-only", "--no-renames", "-z", "HEAD.." + u, "--", env_extra=env)
     if rc != 0:
         return (1, "당기지 않습니다: 바뀐 파일을 읽지 못했습니다")
     names = [n for n in raw.split("\0") if n != ""]
@@ -786,6 +801,8 @@ def plan_record(data, cfg, project, home, today):
         sha = _str(rec.get("gitCommitSha"))
         if ver == "" or RE_VERSION.fullmatch(ver) is None or not (sha == "" or RE_COMMIT.fullmatch(sha)):
             continue
+        if sha == "" and ver == t["checked_version"]:
+            continue
         same_commit = sha == t["checked_commit"] or (t["checked_commit"] != "" and sha.startswith(t["checked_commit"]))
         if ver == t["checked_version"] and same_commit:
             continue
@@ -804,9 +821,24 @@ def _change_lines(old, new):
     return out
 
 
+def _write_whole(path, data):
+    """같은 폴더의 임시 파일에 쓰고 os.replace로 바꾼다. 실패하면 그 임시 파일만 지우고 OSError를 다시 올린다."""
+    path = Path(path)
+    tmp = path.with_name("%s.tmp-%d" % (path.name, os.getpid()))
+    try:
+        tmp.write_bytes(data)
+        os.replace(str(tmp), str(path))
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def _restore(path, old_bytes):
     try:
-        Path(path).write_bytes(old_bytes)
+        _write_whole(path, old_bytes)
         return True
     except OSError:
         return False
@@ -816,7 +848,7 @@ def _swap_tools(path, old_bytes, new_data, verify):
     """새 목록을 쓰고 다시 읽어 verify(읽은 것)가 참이어야 둔다. 아니면 고치기 전 바이트로 되돌리고 False."""
     new_bytes = (json.dumps(new_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     try:
-        Path(path).write_bytes(new_bytes)
+        _write_whole(path, new_bytes)
     except OSError:
         _restore(path, old_bytes)
         return False
@@ -851,7 +883,8 @@ def write_record(repo, new_data, env=None):
         return (1, "\n".join(["적지 않습니다: " + why] + shown))
 
     rc, _o = _git(repo, "diff", "--quiet", "HEAD", "--", TOOLS_REL, env_extra=env)
-    if rc != 0:
+    rc2, _o = _git(repo, "diff", "--cached", "--quiet", "--", TOOLS_REL, env_extra=env)
+    if rc != 0 or rc2 != 0:
         return stop("kit/tools.json에 커밋하지 않은 손질이 있습니다")
     remote, up, problem = _track(repo, env)
     if problem is not None:
@@ -876,6 +909,9 @@ def write_record(repo, new_data, env=None):
     if rc != 0 or [x for x in files.splitlines() if x] != [TOOLS_REL]:
         return (1, "커밋에 다른 파일이 들었습니다 — 손으로 보세요")
     lines = ["커밋했습니다: %s" % _short(_rev(repo, env, "HEAD") or "")] + _change_lines(old, new_data)
+    if not facts_only(_json_at(repo, env, "HEAD~1:" + TOOLS_REL), _json_at(repo, env, "HEAD:" + TOOLS_REL)):
+        lines.append("푸시하지 않았습니다: 커밋에 사실 칸 밖이 바뀜")
+        return (1, "\n".join(lines))
     why = None
     if not _switch_on(repo, env):
         why = "스위치가 꺼져 있음"
@@ -1083,7 +1119,8 @@ def self_check(cfg, project, here, home=None, env=None, repo=None):
             if IN_PLACE_LIVE:
                 lines.append("%s: 새 대화부터 적용됩니다(저장소 판 %s와 달라 올리기도 권합니다)" % (tag, ver or "?"))
             else:
-                lines.append("%s: 사본에서 도는지 확인되지 않아 올리기를 권합니다" % tag)
+                lines.append("%s: 적용 여부를 확인하지 못했습니다 — 마켓 폴더에서 바로 도는 Claude Code면 새 대화부터 적용되고, "
+                             "사본에서 도는 판이면 판 번호를 올린 뒤 아래 명령을 쳐야 반영됩니다" % tag)
             lines.append(_update_cmd(r))
             rcs.append(2)
             continue
@@ -1143,6 +1180,35 @@ def _note_place(project):
 
 def note_root(project):
     return _note_place(project)[0]
+
+
+MSG_SUBFOLDER = ("이 프로젝트는 더 큰 저장소의 하위 폴더라 넣지 않습니다 — 저장소 맨 위에 넣으면 그 저장소의 다른 프로젝트에도 읽힙니다")
+MSG_HOME = "홈 폴더에는 넣지 않습니다 — 모든 프로젝트에 읽힙니다"
+
+
+def _note_home():
+    try:
+        h = _conduct().home_dir(os.environ)
+    except Exception:
+        h = None
+    return h if h is not None else Path(os.path.expanduser("~"))
+
+
+def _note_scope(project):
+    """(까닭 한 줄, 덧붙일 줄들) 또는 None. 맨 위 폴더가 프로젝트 폴더와 다르거나 넣을 자리가 홈이면 넣지 않는다."""
+    root, _is_git = _note_place(project)
+    home = _note_home()
+    if os.path.realpath(str(root)) != os.path.realpath(str(project)):
+        none = "자리를 보일 수 없음"
+        return (MSG_SUBFOLDER, ["프로젝트 폴더: " + (_shown(project, home) or none), "git 맨 위: " + (_shown(root, home) or none)])
+    if os.path.realpath(str(root)) == os.path.realpath(str(home)):
+        return (MSG_HOME, [])
+    return None
+
+
+def _note_scope_text(project):
+    got = _note_scope(project)
+    return None if got is None else "\n".join([got[0]] + got[1])
 
 
 def note_body_sha(lines):
@@ -1240,6 +1306,9 @@ def note_add(project):
     project = Path(project)
     if not project.is_dir():
         return (1, "프로젝트 폴더가 아닙니다")
+    refuse = _note_scope_text(project)
+    if refuse is not None:
+        return (1, refuse)
     root, is_git = _note_place(project)
     path = root / NOTE_FILE
     if is_git and _git(root, "ls-files", "--error-unmatch", NOTE_FILE)[0] == 0:
@@ -1304,6 +1373,9 @@ def note_remove(project, past=None):
     project = Path(project)
     if not project.is_dir():
         return (1, "프로젝트 폴더가 아닙니다")
+    refuse = _note_scope_text(project)
+    if refuse is not None:
+        return (1, refuse)
     past = PAST_BODIES_SHA256 if past is None else past
     path = note_root(project) / NOTE_FILE
     data, why = _note_read(path)
@@ -1322,7 +1394,8 @@ def note_remove(project, past=None):
     if sha != note_body_sha(list(NOTE_LINES)) and sha not in past:
         return (1, "덩이에 손댄 흔적이 있어 건드리지 않습니다 — 넣은 그대로가 아니면 빼지 않습니다")
     b, e = found
-    new = "".join(c + t for c, t in pieces[:b]) + "".join(c + t for c, t in pieces[e + 1:])
+    bom = "\ufeff" if b == 0 and pieces[b][0].startswith("\ufeff") else ""
+    new = "".join(c + t for c, t in pieces[:b]) + bom + "".join(c + t for c, t in pieces[e + 1:])
     try:
         path.write_bytes(new.encode("utf-8", "surrogateescape"))
     except OSError:
@@ -1361,7 +1434,10 @@ def note_show(project):
                 state = "있음(옛 본문 — note add가 지금 본문으로 바꿉니다)"
             else:
                 state = "손댐"
-    if _note_agents_only(root):
+    scope = _note_scope(project)
+    if scope is not None:
+        reason = scope[0]
+    elif _note_agents_only(root):
         reason = MSG_AGENTS
     out = ["넣을 두 줄:"] + ["  " + l for l in NOTE_LINES]
     out.append("넣으면: " + NOTE_WARN)
