@@ -1,7 +1,9 @@
 """devkit doctor: 도구 목록(kit/tools.json)을 읽고 그 모양을 검사하고(`shape`), 이 PC의 상태를 읽기만 하며 진단한다(`diag`).
 
 들여올 때는 아무것도 돌리지 않고 아무것도 찍지 않는다. `diag`는 아무것도 쓰지 않는다
-(`--no-fetch`가 없으면 devkit 저장소의 원격에서만 받아 본다). 파이썬 3.8 · 기본 모듈만.
+(`--no-fetch`가 없으면 devkit 저장소의 원격에서만 받아 본다).
+저장소를 바꾸는 갈래는 `pull` · `record` · `accept-read`(쓰기)와 `read-diff` · `self`(읽기)다.
+파이썬 3.8 · 기본 모듈만.
 """
 import sys
 
@@ -256,14 +258,15 @@ def _is_devkit(top):
     return state == "ok" and isinstance(data, dict) and data.get("name") == "devkit"
 
 
-def repo_of(cfg, here, env=None):
-    """devkit 저장소의 맨 위 폴더. 마켓 줄(directory)의 길 → here 차례로 git 맨 위를 찾고,
+def repo_of(cfg, here, env=None, fallback=True):
+    """devkit 저장소의 맨 위 폴더. 마켓 줄(directory)의 길 → (fallback이면) here 차례로 git 맨 위를 찾고,
     그 맨 위의 kit/.claude-plugin/plugin.json의 name이 devkit일 때만 돌려준다. 아니면 None."""
     cands = []
     mp = _market_path(_market_line(cfg))
     if mp is not None:
         cands.append(mp)
-    cands.append(str(here))
+    if fallback:
+        cands.append(str(here))
     for d in cands:
         rc, out = _git(d, "rev-parse", "--show-toplevel", env_extra=env)
         top = out.strip()
@@ -626,9 +629,617 @@ def _diag_main(argv):
     return 0
 
 
+# ---------- 쓰는 갈래: pull · record · read-diff · accept-read · self ----------
+
+# directory 마켓의 훅이 마켓 폴더에서 바로 돈다고 볼 때 True. 사본에서 돈다고 확인되면 False로.
+IN_PLACE_LIVE = True
+
+RE_HEX40 = re.compile(r"[0-9a-f]{40}")
+RE_REMOTE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
+RE_SHOWN_NAME = re.compile(r"[A-Za-z0-9._/@+-]{1,200}")
+HOOK_PREFIXES = ("kit/hooks/", "kit/scripts/")
+HOOK_FILES = ("kit/install.py",)
+MAX_SHOWN = 60
+TOOLS_REL = "kit/tools.json"
+COMMIT_MSG = "도구 목록 — 확인한 판 적기(doctor)"
+MSG_NO_REPO = "devkit 저장소를 찾지 못했습니다 — `--repo DIR`로 알려 주세요"
+USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fetch] | pull [--approved <커밋>] | record [--today D] | "
+         "read-diff <id> | accept-read <id> --commit <커밋> [--today D] | self [--after --scope S [--project DIR]] "
+         "(pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
+
+
+def _find_repo(cfg, here, arg, fallback, env=None):
+    """--repo가 있으면 그 폴더(git 맨 위이고 devkit이어야 함), 없으면 마켓 줄의 길(fallback이면 here도). 못 찾으면 None."""
+    if arg is not None:
+        p = os.path.abspath(arg)
+        rc, top = _git(p, "rev-parse", "--show-toplevel", env_extra=env)
+        top = top.strip()
+        if rc == 0 and top != "" and os.path.realpath(top) == os.path.realpath(p) and _is_devkit(top):
+            return Path(top)
+        return None
+    return repo_of(cfg, here, env, fallback=fallback)
+
+
+def _track(repo, env):
+    """(원격 이름, 윗줄 가지 이름, 막는 까닭). 까닭이 None이면 main 가지에서 윗줄 가지를 따라가는 중."""
+    rc, br = _git(repo, "symbolic-ref", "-q", "--short", "HEAD", env_extra=env)
+    if rc != 0 or br.strip() != "main":
+        return (None, None, "main 가지가 아니거나 가지에서 떨어져 있음")
+    rc, up = _git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", env_extra=env)
+    up = up.strip()
+    if rc != 0 or up == "":
+        return (None, None, "윗줄 가지(따라가는 원격 가지)가 없음")
+    rc, rem = _git(repo, "config", "--get", "branch.main.remote", env_extra=env)
+    rem = rem.strip()
+    if rc != 0 or RE_REMOTE.fullmatch(rem) is None:
+        return (None, None, "원격 이름을 알 수 없음")
+    return (rem, up, None)
+
+
+def _count(repo, env, rng):
+    rc, out = _git(repo, "rev-list", "--count", rng, env_extra=env)
+    out = out.strip()
+    return int(out) if rc == 0 and out.isdigit() else None
+
+
+def _rev(repo, env, name):
+    rc, out = _git(repo, "rev-parse", name, env_extra=env)
+    return out.strip() if rc == 0 else None
+
+
+def _switch_on(repo, env):
+    rc, out = _git(repo, "config", "--local", "--type=bool", "--get", "devkit.autopush", env_extra=env)
+    return rc == 0 and out.strip() == "true"
+
+
+def _is_hook_code(name):
+    return name.startswith(HOOK_PREFIXES) or name in HOOK_FILES
+
+
+def _file_lines(names):
+    """원격에서 온 파일 이름 가운데 안전한 꼴만 그대로 보인다. 나머지는 개수로만 묶는다."""
+    ok = sorted((n for n in names if RE_SHOWN_NAME.fullmatch(n)), key=lambda n: (not _is_hook_code(n), n))
+    bad = [n for n in names if not RE_SHOWN_NAME.fullmatch(n)]
+    lines = [("[훅 코드] " if _is_hook_code(n) else "- ") + n for n in ok[:MAX_SHOWN]]
+    if len(ok) > MAX_SHOWN:
+        lines.append("(그 밖 파일 %d개는 줄여서 보이지 않음)" % (len(ok) - MAX_SHOWN))
+    if bad:
+        lines.append(("[훅 코드] " if any(_is_hook_code(n) for n in bad) else "") + "(이름을 보일 수 없는 파일 %d개)" % len(bad))
+    return lines
+
+
+def _json_at(repo, env, spec):
+    rc, raw = _git(repo, "show", spec, env_extra=env)
+    if rc != 0:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def pull(repo, approved=None, env=None):
+    """(rc, 글). 원격이 앞선 만큼을 fast-forward로만 당긴다. 보인 것과 합친 것은 같은 U다."""
+    if approved is not None and RE_HEX40.fullmatch(approved) is None:
+        return (1, "--approved는 40자 커밋이어야 합니다")
+    remote, up, problem = _track(repo, env)
+    if problem is not None:
+        return (1, "당기지 않습니다: " + problem)
+    rc, st = _git(repo, "status", "--porcelain", env_extra=env)
+    if rc != 0:
+        return (1, "당기지 않습니다: 작업 폴더 상태를 읽지 못했습니다")
+    if st.strip() != "":
+        return (1, "당기지 않습니다: 작업 폴더에 고친 파일이나 새 파일이 있습니다")
+    rc, _o = _git(repo, "fetch", "--quiet", remote, env_extra=env)
+    if rc != 0:
+        return (1, "원격에서 받지 못했습니다")
+    u = _rev(repo, env, "@{u}")
+    if u is None or RE_HEX40.fullmatch(u) is None:
+        return (1, "당기지 않습니다: 윗줄 가지의 커밋을 읽지 못했습니다")
+    ahead = _count(repo, env, u + "..HEAD")
+    if ahead != 0:
+        return (1, "당기지 않습니다: 로컬에 원격에 없는 커밋이 있거나 세지 못했습니다")
+    behind = _count(repo, env, "HEAD.." + u)
+    if behind is None:
+        return (1, "당기지 않습니다: 뒤처진 수를 세지 못했습니다")
+    if behind == 0:
+        return (0, "뒤진 것 없음")
+    if approved is not None and approved != u:
+        return (1, "보인 뒤에 원격이 또 바뀌었습니다")
+    rc, raw = _git(repo, "diff", "--name-only", "-z", "HEAD.." + u, "--", env_extra=env)
+    if rc != 0:
+        return (1, "당기지 않습니다: 바뀐 파일을 읽지 못했습니다")
+    names = [n for n in raw.split("\0") if n != ""]
+    go = False
+    if names == [TOOLS_REL]:
+        go = facts_only(_json_at(repo, env, "HEAD:" + TOOLS_REL), _json_at(repo, env, u + ":" + TOOLS_REL))
+    if not go and approved is None:
+        lines = ["원격이 %d 커밋 앞서 있고 아래 파일이 바뀝니다(승인이 필요함)" % behind]
+        lines.extend(_file_lines(names) or ["(바뀐 파일 없음)"])
+        lines.append("승인되면: doctor.py pull --approved " + u)
+        return (2, "\n".join(lines))
+    rc, _o = _git(repo, "merge", "--ff-only", u, env_extra=env)
+    if rc != 0 or _rev(repo, env, "HEAD") != u:
+        return (1, "합치지 못했습니다(fast-forward가 아님)")
+    return (0, "당겼습니다: %s까지 %d 커밋" % (_short(u), behind))
+
+
+# ----- record -----
+
+def plan_record(data, cfg, project, home, today):
+    """새 목록(dict) 또는 None(바꿀 것 없음). skill 도구만: 깔린 기록이 있고 상태가 ok이며
+    (판, 커밋)이 확인한 것과 다르면 (checked_version, checked_commit, checked_on)을 (판, 커밋, today)로. read·agent 도구는 건드리지 않는다."""
+    c = _conduct()
+    new = json.loads(json.dumps(data))
+    changed = False
+    for t in new["tools"]:
+        if t["call"] != "skill" or t["plugin"] == "":
+            continue
+        kind, _line = c.tool_status(t, None if cfg is None else Path(cfg), Path(project), None if home is None else Path(home))
+        if kind != "ok":
+            continue
+        rec = c.pick(_installed_records(c, cfg, t["plugin"]), Path(project))
+        if rec is None:
+            continue
+        ver = _str(rec.get("version"))
+        sha = _str(rec.get("gitCommitSha"))
+        if ver == "" or RE_VERSION.fullmatch(ver) is None or not (sha == "" or RE_COMMIT.fullmatch(sha)):
+            continue
+        same_commit = sha == t["checked_commit"] or (t["checked_commit"] != "" and sha.startswith(t["checked_commit"]))
+        if ver == t["checked_version"] and same_commit:
+            continue
+        t["checked_version"], t["checked_commit"], t["checked_on"] = ver, sha, today
+        changed = True
+    return new if changed else None
+
+
+def _change_lines(old, new):
+    out = []
+    for a, b in zip(old["tools"], new["tools"]):
+        if a != b:
+            out.append("- %s: 판 %s → %s · 커밋 %s → %s · 확인한 날 %s → %s" % (
+                a["id"], a["checked_version"] or "-", b["checked_version"] or "-", _short(a["checked_commit"]) or "-",
+                _short(b["checked_commit"]) or "-", a["checked_on"], b["checked_on"]))
+    return out
+
+
+def _restore(path, old_bytes):
+    try:
+        Path(path).write_bytes(old_bytes)
+        return True
+    except OSError:
+        return False
+
+
+def _swap_tools(path, old_bytes, new_data, verify):
+    """새 목록을 쓰고 다시 읽어 verify(읽은 것)가 참이어야 둔다. 아니면 고치기 전 바이트로 되돌리고 False."""
+    new_bytes = (json.dumps(new_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    try:
+        Path(path).write_bytes(new_bytes)
+    except OSError:
+        _restore(path, old_bytes)
+        return False
+    again = load_tools(path)
+    if again is not None and again == new_data and check_shape(again) == [] and verify(again):
+        return True
+    _restore(path, old_bytes)
+    return False
+
+
+def write_record(repo, new_data, env=None):
+    """(rc, 글). 사실 칸만 바뀐 새 목록을 kit/tools.json에 쓰고 그 파일만 커밋한다. 푸시는 조건이 다 참일 때만."""
+    repo = Path(repo)
+    path = repo / "kit" / "tools.json"
+    problems = check_shape(new_data)
+    if problems:
+        return (1, "새 목록의 모양이 틀려 쓰지 않습니다: %s" % problems[0])
+    try:
+        old_bytes = path.read_bytes()
+    except OSError:
+        return (1, "kit/tools.json을 읽지 못했습니다")
+    old = load_tools(path)
+    base = _json_at(repo, env, "HEAD:" + TOOLS_REL)
+    if old is None or base is None or not facts_only(base, new_data):
+        return (1, "확인한 판 칸 밖이 바뀌거나 목록을 읽지 못해 쓰지 않습니다")
+    new_bytes = (json.dumps(new_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if new_bytes == old_bytes:
+        return (0, "적을 것 없음")
+    shown = ["바뀔 칸(쓰지 않았음):"] + _change_lines(old, new_data)
+
+    def stop(why):
+        return (1, "\n".join(["적지 않습니다: " + why] + shown))
+
+    rc, _o = _git(repo, "diff", "--quiet", "HEAD", "--", TOOLS_REL, env_extra=env)
+    if rc != 0:
+        return stop("kit/tools.json에 커밋하지 않은 손질이 있습니다")
+    remote, up, problem = _track(repo, env)
+    if problem is not None:
+        return stop(problem)
+    if not _switch_on(repo, env):
+        return stop("자동 올리기 스위치(devkit.autopush)가 꺼져 있습니다")
+    rc, _o = _git(repo, "fetch", "--quiet", remote, env_extra=env)
+    if rc != 0:
+        return stop("원격에서 받지 못했습니다")
+    if _count(repo, env, "HEAD..@{u}") != 0:
+        return stop("원격이 앞서 있거나 갈라졌습니다")
+    before = _rev(repo, env, "HEAD")
+    if not _swap_tools(path, old_bytes, new_data, lambda again: facts_only(base, again)):
+        return (1, "쓴 뒤의 확인이 맞지 않아 되돌렸습니다")
+    rc, _o = _git(repo, "commit", "--only", "-m", COMMIT_MSG, "--", TOOLS_REL, env_extra=env)
+    if rc != 0:
+        if _rev(repo, env, "HEAD") == before:
+            _restore(path, old_bytes)
+            return (1, "커밋하지 못했습니다 — 파일을 되돌렸습니다")
+        return (1, "커밋 결과를 알 수 없습니다 — 손으로 보세요")
+    rc, files = _git(repo, "show", "--name-only", "--format=", "HEAD", env_extra=env)
+    if rc != 0 or [x for x in files.splitlines() if x] != [TOOLS_REL]:
+        return (1, "커밋에 다른 파일이 들었습니다 — 손으로 보세요")
+    lines = ["커밋했습니다: %s" % _short(_rev(repo, env, "HEAD") or "")] + _change_lines(old, new_data)
+    why = None
+    if not _switch_on(repo, env):
+        why = "스위치가 꺼져 있음"
+    elif _count(repo, env, "HEAD..@{u}") != 0:
+        why = "원격이 앞서 있음"
+    elif _count(repo, env, "@{u}..HEAD") != 1:
+        why = "로컬에 밀지 않은 커밋이 이미 있어 사용자 커밋을 같이 밀지 않음"
+    elif _rev(repo, env, "HEAD~1") is None or _rev(repo, env, "HEAD~1") != _rev(repo, env, "@{u}"):
+        why = "바로 앞 커밋이 윗줄 가지와 다름"
+    elif up != remote + "/main":
+        why = "윗줄 가지 이름이 %s/main이 아님" % remote
+    if why is not None:
+        lines.append("푸시하지 않았습니다: " + why)
+        return (0, "\n".join(lines))
+    rc, _o = _git(repo, "push", remote, "HEAD:main", env_extra=env)
+    if rc != 0:
+        lines.append("푸시하지 못했습니다 — 커밋은 로컬에 남았습니다")
+        return (1, "\n".join(lines))
+    lines.append("푸시했습니다: %s/main" % remote)
+    return (0, "\n".join(lines))
+
+
+# ----- 따라 읽는 도구 -----
+
+def _read_tool(data, tool_id):
+    for t in data["tools"]:
+        if t["id"] == tool_id and t["call"] == "read":
+            return t
+    return None
+
+
+def _read_numbers(cfg, tool, rec, env):
+    """(바뀐 파일 수, 절차 파일의 바뀐 줄 수, hooks/ 아래 바뀜) — 각각 숫자·글 또는 None(셀 수 없음)."""
+    c = _conduct()
+    none3 = (None, None, None)
+    new = rec.get("gitCommitSha")
+    old = tool["checked_commit"]
+    if not isinstance(new, str) or RE_HEX40.fullmatch(new) is None or RE_COMMIT.fullmatch(old) is None:
+        return none3
+    state, data = c.read_json(Path(cfg) / "plugins" / "known_marketplaces.json")
+    name = tool["plugin"].split("@", 1)[1] if "@" in tool["plugin"] else ""
+    line = data.get(name) if state == "ok" and isinstance(data, dict) else None
+    loc = line.get("installLocation") if isinstance(line, dict) else None
+    if not isinstance(loc, str) or not os.path.isabs(loc) or not os.path.isdir(loc):
+        return none3
+    rc, top = _git(loc, "rev-parse", "--show-toplevel", env_extra=env)
+    if rc != 0 or os.path.realpath(top.strip()) != os.path.realpath(loc):
+        return none3
+    rc, raw = _git(loc, "diff", "--numstat", "-z", "--no-renames", old + ".." + new, "--", env_extra=env)
+    if rc != 0:
+        return none3
+    entries = []
+    for e in raw.split("\0"):
+        parts = e.split("\t", 2)
+        if len(parts) == 3:
+            entries.append(parts)
+    lines = 0
+    for rel in tool["read"]:
+        for a, d, p in entries:
+            if p == rel or p.endswith("/" + rel):
+                if lines is not None and a.isdigit() and d.isdigit():
+                    lines += int(a) + int(d)
+                else:
+                    lines = None
+    hooks = any(p.startswith("hooks/") or "/hooks/" in p for _a, _d, p in entries)
+    return (len(entries), lines, "있음" if hooks else "없음")
+
+
+def _read_state(cfg, project, home, tool):
+    """(kind, 깔린 기록 또는 None, 현재 지문 dict 또는 None)."""
+    c = _conduct()
+    kind, _line = c.tool_status(tool, Path(cfg), Path(project), None if home is None else Path(home))
+    rec = c.pick(_installed_records(c, cfg, tool["plugin"]), Path(project))
+    prints = None
+    if rec is not None and isinstance(rec.get("installPath"), str):
+        real = os.path.realpath(rec["installPath"])
+        prints = {}
+        for rel in tool["read"]:
+            try:
+                prints[rel] = c.sha256_file(os.path.join(real, rel))
+            except OSError:
+                prints[rel] = None
+    return (kind, rec, prints)
+
+
+def read_diff(cfg, project, home, repo, tool_id, env=None):
+    """(rc, 글). read 도구가 drift일 때 승인 화면의 재료. 아무것도 쓰지 않는다."""
+    data = load_tools(Path(repo) / "kit" / "tools.json")
+    if data is None or check_shape(data):
+        return (1, "도구 목록을 읽지 못하거나 꼴이 틀립니다")
+    tool = _read_tool(data, tool_id)
+    if tool is None:
+        return (1, "따라 읽는(read) 도구가 아니거나 없는 id입니다: %s" % tool_id)
+    kind, rec, prints = _read_state(cfg, project, home, tool)
+    if kind == "ok":
+        return (0, "%s: 확인한 판과 같음 — 따라 읽을 것이 없습니다" % tool_id)
+    if kind != "drift" or rec is None:
+        return (1, "%s: 상태가 %s라 보일 것이 없습니다" % (tool_id, kind))
+    files, lines, hooks = _read_numbers(cfg, tool, rec, env)
+
+    def n(x, unit=""):
+        return "셀 수 없음" if x is None else "%s%s" % (x, unit)
+
+    new = rec.get("gitCommitSha")
+    lines_out = ["%s: 읽는 절차 파일이 확인한 판과 다름" % tool_id,
+                 "- 확인한 커밋 %s → 깔린 커밋 %s" % (_short(tool["checked_commit"]) or "-", _short(new) if isinstance(new, str) and new else "-"),
+                 "- 바뀐 파일 수: " + n(files),
+                 "- 절차 파일에서 바뀐 줄 수: " + n(lines),
+                 "- hooks/ 아래 바뀐 것: " + n(hooks)]
+    for rel in tool["read"]:
+        got = (prints or {}).get(rel)
+        lines_out.append("- 지문 %s: %s" % (rel, "읽을 수 없음" if got is None else ("맞음" if got == tool["read_sha256"].get(rel) else "다름")))
+    if not isinstance(new, str) or RE_HEX40.fullmatch(new) is None:
+        lines_out.append("깔린 기록에 40자 커밋이 없어 적을 수 없습니다")
+        return (1, "\n".join(lines_out))
+    lines_out.append("승인되면: doctor.py accept-read %s --commit %s" % (tool_id, new))
+    return (2, "\n".join(lines_out))
+
+
+def accept_read(repo, cfg, project, home, tool_id, commit, today, env=None):
+    """(rc, 글). 승인 뒤: 깔린 기록의 커밋이 commit일 때만 그 도구의 확인한 판·커밋·날과 지문을 적는다. 커밋하지 않는다."""
+    if RE_HEX40.fullmatch(commit) is None:
+        return (1, "--commit은 40자 커밋이어야 합니다")
+    path = Path(repo) / "kit" / "tools.json"
+    try:
+        old_bytes = path.read_bytes()
+    except OSError:
+        return (1, "kit/tools.json을 읽지 못했습니다")
+    data = load_tools(path)
+    if data is None or check_shape(data):
+        return (1, "도구 목록을 읽지 못하거나 꼴이 틀립니다")
+    tool = _read_tool(data, tool_id)
+    if tool is None:
+        return (1, "따라 읽는(read) 도구가 아니거나 없는 id입니다: %s" % tool_id)
+    kind, rec, prints = _read_state(cfg, project, home, tool)
+    if kind == "ok":
+        return (0, "적을 것 없음 — %s는 확인한 판과 같습니다" % tool_id)
+    if kind != "drift" or rec is None or prints is None:
+        return (1, "%s: 상태가 %s라 적지 않습니다" % (tool_id, kind))
+    if rec.get("gitCommitSha") != commit:
+        return (1, "깔린 기록의 커밋이 승인한 커밋과 다릅니다 — 적지 않습니다")
+    ver = _str(rec.get("version"))
+    if ver == "" or RE_VERSION.fullmatch(ver) is None or any(v is None for v in prints.values()):
+        return (1, "깔린 판이나 파일을 읽지 못해 적지 않습니다")
+    new = json.loads(json.dumps(data))
+    nt = _read_tool(new, tool_id)
+    nt["checked_version"], nt["checked_commit"], nt["checked_on"] = ver, commit, today
+    nt["read_sha256"] = {k: prints[k] for k in tool["read_sha256"]}
+    if check_shape(new):
+        return (1, "새 목록의 모양이 틀려 적지 않습니다")
+    mine = set(CHECKED) | {"read_sha256"}
+
+    def only_mine(x):
+        if len(x["tools"]) != len(data["tools"]):
+            return False
+        for a, b in zip(data["tools"], x["tools"]):
+            if a["id"] != b["id"]:
+                return False
+            if a["id"] == tool_id:
+                if {k: v for k, v in a.items() if k not in mine} != {k: v for k, v in b.items() if k not in mine}:
+                    return False
+            elif a != b:
+                return False
+        return True
+
+    if not only_mine(new):
+        return (1, "그 도구의 그 칸들 밖이 바뀌어 적지 않습니다")
+    if not _swap_tools(path, old_bytes, new, only_mine):
+        return (1, "쓴 뒤의 확인이 맞지 않아 되돌렸습니다")
+    return (0, "%s: 확인한 판 %s · 커밋 %s · %s 와 지문을 적었습니다(커밋하지 않았습니다)" % (tool_id, ver, _short(commit), today))
+
+
+# ----- self -----
+
+def _update_cmd(r):
+    cmd = "claude plugin update devkit@devkit --scope %s" % r["scope"]
+    if r["scope"] in ("local", "project"):
+        cmd += "   (%s에서)" % (r["project"] or "그 프로젝트 폴더")
+    return cmd
+
+
+def self_check(cfg, project, here, home=None, env=None, repo=None):
+    """(rc, 글). 깔린 devkit 기록마다: in-place이고 판이 같으면 새 대화부터 적용(rc 0), 아니면 update 명령을 찍는다(rc 2).
+    copy는 kit/에 커밋하지 않은 것이 없을 때만 update 명령(rc 2), 있으면 rc 1. 범위를 넓히는 명령은 찍지 않는다."""
+    me = self_state(cfg, project, here, home, env)
+    if repo is None and me["repo"] is not None:
+        repo = Path(me["repo"])
+    ver = _plugin_version(Path(repo) / "kit") if repo is not None else me["repo_version"]
+    if not me["records"]:
+        return (0, "깔린 devkit 기록이 없습니다")
+    lines = []
+    rcs = []
+    dirty = None
+    for r in me["records"]:
+        tag = "devkit %s 범위(판 %s · %s)" % (r["scope"], r["version"] or "?", r["where"])
+        if r["gone"]:
+            lines.append("%s: 프로젝트 폴더가 없어져 건드리지 않습니다" % tag)
+            continue
+        if r["where"] == "in-place":
+            same = ver != "" and r["version"] == ver
+            if IN_PLACE_LIVE and same:
+                lines.append("%s: 새 대화부터 적용됩니다" % tag)
+                rcs.append(0)
+                continue
+            if IN_PLACE_LIVE:
+                lines.append("%s: 새 대화부터 적용됩니다(저장소 판 %s와 달라 올리기도 권합니다)" % (tag, ver or "?"))
+            else:
+                lines.append("%s: 사본에서 도는지 확인되지 않아 올리기를 권합니다" % tag)
+            lines.append(_update_cmd(r))
+            rcs.append(2)
+            continue
+        if dirty is None:
+            if repo is None:
+                dirty = True
+            else:
+                rc, st = _git(repo, "status", "--porcelain", "--", "kit", env_extra=env)
+                dirty = rc != 0 or st.strip() != ""
+        if dirty:
+            lines.append("%s: `kit/`에 커밋하지 않은 것이 있어 올리지 않습니다" % tag)
+            rcs.append(1)
+        else:
+            lines.append("%s: 사본이라 올려야 적용됩니다" % tag)
+            lines.append(_update_cmd(r))
+            rcs.append(2)
+    rc = 1 if 1 in rcs else (2 if 2 in rcs else 0)
+    return (rc, "\n".join(lines))
+
+
+def self_after(cfg, scope, project, home, repo):
+    """(rc, 글). 올린 뒤: 그 범위(와 local·project면 그 프로젝트)에 닿는 devkit 기록이 있는지 본다."""
+    c = _conduct()
+    for rec in _installed_records(c, cfg, "devkit@devkit"):
+        if isinstance(rec, dict) and rec.get("scope") == scope and c.reaches(rec, Path(project)):
+            return (0, "devkit이 그대로 있습니다")
+    shown = _shown(repo, home) if repo is not None else None
+    lines = ["devkit이 빠졌습니다 — 비밀값 거르기와 끝내기 전 점검이 꺼져 있습니다",
+             "python3 %s/kit/install.py --scope %s" % (shown or "<devkit 저장소>", scope)]
+    if scope in ("local", "project"):
+        lines.append("(그 프로젝트 폴더 %s 에서 돌립니다)" % (_shown(project, home) or "자리를 보일 수 없음"))
+    return (1, "\n".join(lines))
+
+
+# ----- 명령줄 -----
+
+def _parse(argv, valued, flags=(), npos=0):
+    """({옵션: 값}, [위치 인수]) 또는 None(모르는 인수 · 겹침 · 값 없음 · 위치 인수 수 어긋남)."""
+    opts = {}
+    pos = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in valued and a not in opts and i + 1 < len(argv):
+            opts[a] = argv[i + 1]
+            i += 1
+        elif a in flags and a not in opts:
+            opts[a] = True
+        elif not a.startswith("-") and len(pos) < npos:
+            pos.append(a)
+        else:
+            return None
+        i += 1
+    if len(pos) != npos:
+        return None
+    return (opts, pos)
+
+
+def _emit(rc, text):
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+    return rc
+
+
+def _today(opts):
+    """--today 값(YYYY-MM-DD) 또는 오늘. 틀린 꼴이면 None."""
+    v = opts.get("--today")
+    if v is None:
+        return datetime.date.today().isoformat()
+    if RE_DATE.fullmatch(v) is None:
+        return None
+    try:
+        datetime.date.fromisoformat(v)
+    except ValueError:
+        return None
+    return v
+
+
+def _write_cmd_main(cmd, argv):
+    """pull · record · accept-read — 저장소를 바꾼다. 저장소는 --repo나 마켓 줄의 길에서만 찾는다."""
+    spec = {"pull": ({"--approved", "--repo"}, 0), "record": ({"--today", "--repo", "--project"}, 0),
+            "accept-read": ({"--commit", "--today", "--repo", "--project"}, 1)}[cmd]
+    got = _parse(argv, spec[0], npos=spec[1])
+    if got is None or (cmd == "accept-read" and "--commit" not in got[0]):
+        return _emit(1, USAGE)
+    opts, pos = got
+    try:
+        c = _conduct()
+        cfg = c.config_dir(os.environ)
+        today = _today(opts)
+        if today is None:
+            return _emit(1, "--today는 YYYY-MM-DD 꼴이어야 합니다")
+        here = Path(__file__).resolve().parent.parent
+        repo = _find_repo(cfg, here, opts.get("--repo"), False)
+        if repo is None:
+            return _emit(1, MSG_NO_REPO)
+        if cmd == "pull":
+            return _emit(*pull(repo, opts.get("--approved")))
+        if cfg is None:
+            return _emit(1, "설정 폴더를 찾지 못함(CLAUDE_CONFIG_DIR 또는 HOME)")
+        project = Path(os.path.abspath(opts.get("--project") if "--project" in opts else os.getcwd()))
+        home = c.home_dir(os.environ)
+        if cmd == "accept-read":
+            return _emit(*accept_read(repo, cfg, project, home, pos[0], opts["--commit"], today))
+        data = load_tools(repo / "kit" / "tools.json")
+        if data is None or check_shape(data):
+            return _emit(1, "도구 목록을 읽지 못하거나 꼴이 틀립니다")
+        new = plan_record(data, cfg, project, home, today)
+        if new is None:
+            return _emit(0, "적을 것 없음")
+        return _emit(*write_record(repo, new))
+    except Exception as e:
+        return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
+
+
+def _read_cmd_main(cmd, argv):
+    """read-diff · self — 아무것도 쓰지 않는다. 저장소를 못 찾으면 스크립트가 놓인 자리로 대신한다."""
+    if cmd == "read-diff":
+        got = _parse(argv, {"--repo", "--project"}, npos=1)
+    else:
+        got = _parse(argv, {"--repo", "--project", "--scope"}, flags=("--after",))
+    if got is None:
+        return _emit(1, USAGE)
+    opts, pos = got
+    if cmd == "self" and (("--after" in opts) != ("--scope" in opts)):
+        return _emit(1, USAGE)
+    try:
+        c = _conduct()
+        cfg = c.config_dir(os.environ)
+        if cfg is None:
+            return _emit(1, "설정 폴더를 찾지 못함(CLAUDE_CONFIG_DIR 또는 HOME)")
+        here = Path(__file__).resolve().parent.parent
+        repo = _find_repo(cfg, here, opts.get("--repo"), True)
+        if repo is None:
+            return _emit(1, MSG_NO_REPO)
+        project = Path(os.path.abspath(opts.get("--project") if "--project" in opts else os.getcwd()))
+        home = c.home_dir(os.environ)
+        if cmd == "read-diff":
+            return _emit(*read_diff(cfg, project, home, repo, pos[0]))
+        if "--after" in opts:
+            if opts["--scope"] not in SCOPES:
+                return _emit(1, USAGE)
+            return _emit(*self_after(cfg, opts["--scope"], project, home, repo))
+        if "--project" in opts:
+            return _emit(1, USAGE)
+        return _emit(*self_check(cfg, project, here, home, None, repo if "--repo" in opts else None))
+    except Exception as e:
+        return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
+
+
 def main(argv):
     if argv and argv[0] == "diag":
         return _diag_main(argv[1:])
+    if argv and argv[0] in ("pull", "record", "accept-read"):
+        return _write_cmd_main(argv[0], argv[1:])
+    if argv and argv[0] in ("read-diff", "self"):
+        return _read_cmd_main(argv[0], argv[1:])
     if argv and argv[0] == "shape" and len(argv) <= 2:
         path = argv[1] if len(argv) == 2 else DEFAULT_PATH
         data = load_tools(path)
@@ -642,7 +1253,7 @@ def main(argv):
             return 1
         print("모양 맞음")
         return 0
-    print("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fetch]")
+    print(USAGE)
     return 1
 
 
