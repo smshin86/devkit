@@ -292,8 +292,8 @@ def test_kit_files_exact():
 
 README = KIT / "README.md"
 GLOSSARY = Path(__file__).resolve().parents[1] / "GLOSSARY.md"
-README_LINE4 = ("작은 부탁에는 한 장만 읽힌다. 한 장이 큰 일이라고 가르면 시작 안내(`start`)를 더 읽는다. 이번 판이 프로젝트 안에 만드는 것은 `.devkit/` 폴더 하나다 — "
-                "그 안에 길 안내 한 장(`.devkit/guide.md`)을 쓰고, 분석해 달라고 하면 화면 표 한 장(`.devkit/screens.md`)도 쓴다. git 프로젝트면 이 PC의 제외 목록에 한 줄이 더해진다.")
+README_LINE4 = ("작은 부탁에는 한 장만 읽힌다. 한 장이 큰 일이라고 가르면 시작 안내(`start`)를 더 읽는다. 이번 판이 프로젝트 안에 만드는 것은 `.devkit/` 폴더 하나와, 승인했을 때만 프로젝트 맨 위 `CLAUDE.local.md`의 두 줄이다 — "
+                "`.devkit/` 안에 길 안내 한 장(`.devkit/guide.md`)을 쓰고, 분석해 달라고 하면 화면 표 한 장(`.devkit/screens.md`)도 쓴다. git 프로젝트면 이 PC의 제외 목록에 한 줄씩 더해진다.")
 
 
 def test_readme_finish_section():

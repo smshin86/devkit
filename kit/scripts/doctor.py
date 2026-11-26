@@ -10,6 +10,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -645,7 +646,7 @@ COMMIT_MSG = "도구 목록 — 확인한 판 적기(doctor)"
 MSG_NO_REPO = "devkit 저장소를 찾지 못했습니다 — `--repo DIR`로 알려 주세요"
 USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fetch] | pull [--approved <커밋>] | record [--today D] | "
          "read-diff <id> | accept-read <id> --commit <커밋> [--today D] | self [--after --scope S [--project DIR]] "
-         "(pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
+         "note add|remove|show [--project DIR] (pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
 
 
 def _find_repo(cfg, here, arg, fallback, env=None):
@@ -1117,6 +1118,277 @@ def self_after(cfg, scope, project, home, repo):
     return (1, "\n".join(lines))
 
 
+# ----- note: 프로젝트 맨 위 CLAUDE.local.md의 두 줄(승인받은 때만 · 쓰는 곳은 이 파일과 git의 이 PC용 제외 목록뿐) -----
+
+NOTE_BEGIN = "<!-- devkit:begin -->"
+NOTE_END = "<!-- devkit:end -->"
+NOTE_LINES = ("이 프로젝트에서 어느 도구를 부를지는 devkit 상황표가 정한다.",
+              "effort-router는 devkit 상황표가 부를 때만 돈다.")
+NOTE_WARN = "effort-router의 늘 발동을 이 프로젝트에서 멈춥니다"
+NOTE_FILE = "CLAUDE.local.md"
+# 지난 판들이 넣던 본문의 지문 · 문구를 바꾸면 옛 값을 지우지 않고 앞에 더한다
+PAST_BODIES_SHA256 = ("095ee758da5459232d48cce00ba15ea7f50c87b58eb131f2fe8d040c5f63cc03",)
+DISABLE_HINT = "claude plugin disable superpowers@claude-plugins-official --scope local"
+RE_NOTE_LINE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
+
+
+def _note_place(project):
+    """(맨 위 폴더, git 프로젝트인가). git이 없거나 실패하면 (project, False)."""
+    rc, out = _git(project, "rev-parse", "--show-toplevel")
+    top = out.rstrip("\n")
+    if rc == 0 and top:
+        return (Path(top), True)
+    return (Path(project), False)
+
+
+def note_root(project):
+    return _note_place(project)[0]
+
+
+def note_body_sha(lines):
+    """표시 줄 사이의 줄들(줄 끝 없는 글 목록)을 BOM·CRLF·CR을 고른 뒤 "\\n"으로 잇고 끝에 "\\n"을 붙여 잰 sha256."""
+    norm = []
+    for l in lines:
+        l = l.lstrip("\ufeff").rstrip("\r\n")
+        norm.append(l.replace("\r\n", "\n").replace("\r", "\n"))
+    return hashlib.sha256(("\n".join(norm) + "\n").encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _note_pieces(text):
+    """[(줄 글, 줄 끝)] — \\r\\n · \\n · \\r만 줄 끝으로 본다(이어 붙이면 text 그대로)."""
+    out = []
+    for m in RE_NOTE_LINE.finditer(text):
+        s = m.group(0)
+        t = "\r\n" if s.endswith("\r\n") else ("\n" if s.endswith("\n") else ("\r" if s.endswith("\r") else ""))
+        out.append((s[:len(s) - len(t)], t))
+    return out
+
+
+def find_note(text):
+    """(시작 줄 번호, 끝 줄 번호) · 표시가 없으면 None · 짝이 안 맞거나 둘 이상이거나 표시 줄이 다른 글과 섞였으면 "broken"."""
+    begins = []
+    ends = []
+    for i, (c, _t) in enumerate(_note_pieces(text)):
+        if i == 0:
+            c = c.lstrip("\ufeff")
+        for mark, acc in ((NOTE_BEGIN, begins), (NOTE_END, ends)):
+            if mark in c:
+                if c.strip() != mark:
+                    return "broken"
+                acc.append(i)
+    if not begins and not ends:
+        return None
+    if len(begins) == 1 and len(ends) == 1 and begins[0] < ends[0]:
+        return (begins[0], ends[0])
+    return "broken"
+
+
+def _note_block(eol):
+    return eol.join([NOTE_BEGIN] + list(NOTE_LINES) + [NOTE_END]) + eol
+
+
+def _note_sha_of(pieces, span):
+    return note_body_sha([c for c, _t in pieces[span[0] + 1:span[1]]])
+
+
+def _note_exclude(root):
+    """git의 이 PC용 제외 목록에 `/CLAUDE.local.md` 한 줄이 있게 한다(work.py `_exclude`의 몸통 · 줄만 다름). 값 = 있게 됐는가."""
+    rc, out = _git(root, "rev-parse", "--git-path", "info/exclude")
+    if rc != 0 or not out.strip():
+        return False
+    path = Path(out.rstrip("\n"))
+    if not path.is_absolute():
+        path = Path(root) / path
+    line = ("/" + NOTE_FILE).encode("utf-8")
+    try:
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            data = b""
+        if line in [x.rstrip(b"\r") for x in data.split(b"\n")]:
+            return True
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(path), "ab") as f:
+            f.write((b"" if not data or data.endswith(b"\n") else b"\n") + line + b"\n")
+        return True
+    except OSError:
+        return False
+
+
+def _note_agents_only(root):
+    return (root / "AGENTS.md").exists() and not (root / "CLAUDE.md").exists() and not (root / NOTE_FILE).exists()
+
+
+MSG_AGENTS = ("이 프로젝트에는 `AGENTS.md`만 있고 `CLAUDE.md`가 없습니다 — `CLAUDE.local.md`가 생기면 "
+              "Claude Code가 `AGENTS.md`를 대신 읽어 주지 않아 넣지 않습니다")
+
+
+def _note_read(path):
+    """(바이트, None) · 파일이 없으면 (None, None) · 읽을 수 없거나 보통 파일이 아니면 (None, 까닭)."""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return (None, "%s가 보통 파일이 아니어서 건드리지 않습니다" % NOTE_FILE)
+    try:
+        return (path.read_bytes(), None)
+    except FileNotFoundError:
+        return (None, None)
+    except OSError:
+        return (None, "%s를 읽지 못해 건드리지 않습니다" % NOTE_FILE)
+
+
+def note_add(project):
+    """(rc, 글). 읽기만 하는 거절을 먼저 모두 거친 뒤에만 쓴다: 제외 줄 → 제외가 맞는지 확인 → 파일."""
+    project = Path(project)
+    if not project.is_dir():
+        return (1, "프로젝트 폴더가 아닙니다")
+    root, is_git = _note_place(project)
+    path = root / NOTE_FILE
+    if is_git and _git(root, "ls-files", "--error-unmatch", NOTE_FILE)[0] == 0:
+        return (1, "이 파일은 저장소에 올라가 있어 넣지 않습니다")
+    if _note_agents_only(root):
+        return (1, MSG_AGENTS)
+    data, why = _note_read(path)
+    if why:
+        return (1, why)
+    action = "create"
+    pieces = []
+    span = None
+    if data is not None:
+        text = data.decode("utf-8", "surrogateescape")
+        found = find_note(text)
+        if found == "broken":
+            return (1, "%s의 표시(%s · %s)가 짝이 안 맞아 건드리지 않습니다" % (NOTE_FILE, NOTE_BEGIN, NOTE_END))
+        pieces = _note_pieces(text)
+        if found is None:
+            action = "append"
+        else:
+            span = found
+            sha = _note_sha_of(pieces, span)
+            if sha == note_body_sha(list(NOTE_LINES)):
+                action = "already"
+            elif sha in PAST_BODIES_SHA256:
+                action = "replace"
+            else:
+                return (1, "넣어 둔 덩이에 손댄 흔적이 있어 건드리지 않습니다")
+    if is_git:
+        if not _note_exclude(root):
+            return (1, "이 PC의 제외 목록에 적지 못해 넣지 않습니다")
+        if action == "already":
+            return (0, "이미 있습니다")
+        if _git(root, "check-ignore", "-q", NOTE_FILE)[0] != 0:
+            return (1, "git이 이 파일을 제외하지 않아 넣지 않습니다")
+    elif action == "already":
+        return (0, "이미 있습니다")
+    try:
+        if action == "create":
+            path.write_bytes(_note_block("\n").encode("utf-8"))
+            return (0, "넣었습니다")
+        if action == "append":
+            eol = "\r\n" if pieces and pieces[0][1] == "\r\n" else "\n"
+            sep = b"" if not data or data.endswith((b"\n", b"\r")) else eol.encode("utf-8")
+            with open(str(path), "ab") as f:
+                f.write(sep + _note_block(eol).encode("utf-8"))
+            return (0, "넣었습니다")
+        b, e = span
+        eol = pieces[b][1]
+        bom = "\ufeff" if b == 0 and pieces[b][0].startswith("\ufeff") else ""
+        new = "".join(c + t for c, t in pieces[:b]) + bom + _note_block(eol)[:-len(eol)] + pieces[e][1] \
+            + "".join(c + t for c, t in pieces[e + 1:])
+        path.write_bytes(new.encode("utf-8", "surrogateescape"))
+        return (0, "옛 본문을 지금 본문으로 바꿨습니다")
+    except OSError:
+        return (1, "%s를 쓰지 못했습니다" % NOTE_FILE)
+
+
+def note_remove(project, past=None):
+    """(rc, 글). 넣은 그대로(지금 본문이거나 past의 옛 본문)일 때만 표시 두 줄을 포함한 덩이 줄을 지운다. 파일이 비어도 지우지 않는다."""
+    project = Path(project)
+    if not project.is_dir():
+        return (1, "프로젝트 폴더가 아닙니다")
+    past = PAST_BODIES_SHA256 if past is None else past
+    path = note_root(project) / NOTE_FILE
+    data, why = _note_read(path)
+    if why:
+        return (1, why)
+    if data is None:
+        return (0, "뺄 것이 없습니다")
+    text = data.decode("utf-8", "surrogateescape")
+    found = find_note(text)
+    if found is None:
+        return (0, "뺄 것이 없습니다")
+    if found == "broken":
+        return (1, "%s의 표시(%s · %s)가 짝이 안 맞아 건드리지 않습니다" % (NOTE_FILE, NOTE_BEGIN, NOTE_END))
+    pieces = _note_pieces(text)
+    sha = _note_sha_of(pieces, found)
+    if sha != note_body_sha(list(NOTE_LINES)) and sha not in past:
+        return (1, "덩이에 손댄 흔적이 있어 건드리지 않습니다 — 넣은 그대로가 아니면 빼지 않습니다")
+    b, e = found
+    new = "".join(c + t for c, t in pieces[:b]) + "".join(c + t for c, t in pieces[e + 1:])
+    try:
+        path.write_bytes(new.encode("utf-8", "surrogateescape"))
+    except OSError:
+        return (1, "%s를 쓰지 못했습니다" % NOTE_FILE)
+    return (0, "뺐습니다")
+
+
+def note_show(project):
+    """넣을 것 · 자리 · 지금 상태를 글로. 아무것도 쓰지 않는다."""
+    project = Path(project)
+    root = note_root(project)
+    path = root / NOTE_FILE
+    shown = None
+    try:
+        shown = _shown(path, _conduct().home_dir(os.environ))
+    except Exception:
+        shown = None
+    data, why = _note_read(path)
+    reason = None
+    if why:
+        state = "건드릴 수 없음 — " + why
+    elif data is None:
+        state = "없음"
+    else:
+        text = data.decode("utf-8", "surrogateescape")
+        found = find_note(text)
+        if found is None:
+            state = "없음(파일은 있으나 덩이 없음)"
+        elif found == "broken":
+            state = "손댐(표시가 짝이 안 맞음)"
+        else:
+            sha = _note_sha_of(_note_pieces(text), found)
+            if sha == note_body_sha(list(NOTE_LINES)):
+                state = "있음"
+            elif sha in PAST_BODIES_SHA256:
+                state = "있음(옛 본문 — note add가 지금 본문으로 바꿉니다)"
+            else:
+                state = "손댐"
+    if _note_agents_only(root):
+        reason = MSG_AGENTS
+    out = ["넣을 두 줄:"] + ["  " + l for l in NOTE_LINES]
+    out.append("넣으면: " + NOTE_WARN)
+    out.append("넣을 자리: " + (shown or NOTE_FILE))
+    out.append("지금: " + state)
+    if reason:
+        out.append("넣지 않는 까닭: " + reason)
+    out.append("그래도 superpowers가 끼어들면 이 프로젝트에서만 끄는 명령(알려 드리기만 합니다): " + DISABLE_HINT)
+    return "\n".join(out)
+
+
+def _note_main(argv):
+    if not argv or argv[0] not in ("add", "remove", "show"):
+        return _emit(1, USAGE)
+    got = _parse(argv[1:], {"--project"})
+    if got is None:
+        return _emit(1, USAGE)
+    opts = got[0]
+    try:
+        project = Path(os.path.abspath(opts["--project"] if "--project" in opts else os.getcwd()))
+        if argv[0] == "show":
+            return _emit(0, note_show(project))
+        return _emit(*(note_add(project) if argv[0] == "add" else note_remove(project)))
+    except Exception as e:
+        return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
+
+
 # ----- 명령줄 -----
 
 def _parse(argv, valued, flags=(), npos=0):
@@ -1240,6 +1512,8 @@ def main(argv):
         return _write_cmd_main(argv[0], argv[1:])
     if argv and argv[0] in ("read-diff", "self"):
         return _read_cmd_main(argv[0], argv[1:])
+    if argv and argv[0] == "note":
+        return _note_main(argv[1:])
     if argv and argv[0] == "shape" and len(argv) <= 2:
         path = argv[1] if len(argv) == 2 else DEFAULT_PATH
         data = load_tools(path)

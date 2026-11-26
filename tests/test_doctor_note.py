@@ -1,0 +1,415 @@
+"""doctor note add|remove|show — 프로젝트 맨 위 CLAUDE.local.md의 두 줄(0.10.0 Task 10) 시험.
+
+파일·git은 전부 tmp_path 아래 임시 폴더·임시 저장소에서만 쓴다(홈·git 설정도 tmp_path 아래로 바꿔 끼운다).
+"""
+import hashlib
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.dont_write_bytecode = True
+
+KIT = Path(__file__).resolve().parents[1] / "kit"
+DOCTOR = KIT / "scripts" / "doctor.py"
+README = KIT / "README.md"
+SKILL = KIT / "skills" / "doctor" / "SKILL.md"
+GITCONFIG = "[user]\n\tname = zz\n\temail = zz@example.org\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n"
+OLD_LINES = ("옛 줄 하나.",)
+
+
+def genv(tmp_path):
+    gc = tmp_path / "gitconfig"
+    if not gc.exists():
+        gc.write_text(GITCONFIG, encoding="utf-8")
+    return {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"), "CLAUDE_CONFIG_DIR": str(tmp_path / "home" / ".claude"),
+            "GIT_CONFIG_GLOBAL": str(gc), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": str(tmp_path),
+            "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    e = genv(tmp_path)
+    (tmp_path / "home").mkdir(exist_ok=True)
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in e.items():
+        monkeypatch.setenv(k, v)
+    return e
+
+
+@pytest.fixture
+def doctor(env):
+    saved_path = list(sys.path)
+    saved_mods = {k: sys.modules.get(k) for k in ("doctor", "conduct")}
+    try:
+        spec = importlib.util.spec_from_file_location("doctor_note_under_test", str(DOCTOR))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        yield mod
+    finally:
+        sys.path[:] = saved_path
+        for k, v in saved_mods.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def git(env, repo, *args):
+    r = subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.decode("utf-8")
+
+
+def mkgit(tmp_path, env, name="proj"):
+    p = tmp_path / name
+    p.mkdir()
+    git(env, p, "init", "-q", "-b", "main")
+    return p
+
+
+def commit_all(env, repo, msg="c"):
+    git(env, repo, "add", "-A")
+    git(env, repo, "commit", "-q", "-m", msg)
+
+
+def exclude_bytes(repo):
+    f = Path(repo) / ".git" / "info" / "exclude"
+    return f.read_bytes() if f.exists() else b""
+
+
+def snap(d):
+    d = Path(d)
+    return {str(f.relative_to(d)): f.read_bytes() for f in sorted(d.rglob("*"))
+            if f.is_file() and ".git" not in f.relative_to(d).parts}
+
+
+def block(doctor, eol="\n"):
+    return (eol.join([doctor.NOTE_BEGIN, *doctor.NOTE_LINES, doctor.NOTE_END]) + eol).encode("utf-8")
+
+
+def old_block(doctor, eol="\n"):
+    return (eol.join([doctor.NOTE_BEGIN, *OLD_LINES, doctor.NOTE_END]) + eol).encode("utf-8")
+
+
+def old_sha(doctor):
+    return doctor.note_body_sha(list(OLD_LINES))
+
+
+def exclude_count(repo):
+    return exclude_bytes(repo).split(b"\n").count(b"/CLAUDE.local.md")
+
+
+# ---------- add ----------
+
+def test_add_creates_file(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    rc, text = doctor.note_add(p)
+    assert rc == 0, text
+    assert (p / "CLAUDE.local.md").read_bytes() == block(doctor)
+    assert exclude_count(p) == 1
+    rc, text = doctor.note_add(p)
+    assert rc == 0 and "이미 있습니다" in text
+    assert (p / "CLAUDE.local.md").read_bytes() == block(doctor)
+    assert exclude_count(p) == 1
+
+
+@pytest.mark.parametrize("before", [b"# mine\nkeep\n", b"# mine"])
+def test_add_appends_keep_bytes(doctor, tmp_path, env, before):
+    p = mkgit(tmp_path, env)
+    (p / "CLAUDE.local.md").write_bytes(before)
+    rc, text = doctor.note_add(p)
+    assert rc == 0, text
+    want = before + (b"" if before.endswith(b"\n") else b"\n") + block(doctor)
+    assert (p / "CLAUDE.local.md").read_bytes() == want
+    assert before in (p / "CLAUDE.local.md").read_bytes()[:len(before)]
+
+
+def test_add_crlf_file(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    (p / "CLAUDE.local.md").write_bytes(b"a\r\nb\r\n")
+    rc, text = doctor.note_add(p)
+    assert rc == 0, text
+    assert (p / "CLAUDE.local.md").read_bytes() == b"a\r\nb\r\n" + block(doctor, "\r\n")
+
+
+def test_add_from_subfolder(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    sub = p / "a" / "b"
+    sub.mkdir(parents=True)
+    rc, text = doctor.note_add(sub)
+    assert rc == 0, text
+    assert (p / "CLAUDE.local.md").read_bytes() == block(doctor)
+    assert not (sub / "CLAUDE.local.md").exists()
+    assert exclude_count(p) == 1
+
+
+def test_add_not_git(doctor, tmp_path, env, monkeypatch):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    rc, text = doctor.note_add(plain)
+    assert rc == 0, text
+    assert (plain / "CLAUDE.local.md").read_bytes() == block(doctor)
+    assert not (plain / ".git").exists()
+    # git이 아예 없을 때도 Traceback 없이 같은 갈래로 간다
+    nogit = tmp_path / "nogit"
+    nogit.mkdir()
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    rc, text = doctor.note_add(nogit)
+    assert rc == 0, text
+    assert (nogit / "CLAUDE.local.md").read_bytes() == block(doctor)
+
+
+def test_add_refuses_tracked(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    (p / "CLAUDE.local.md").write_bytes(b"mine\n")
+    commit_all(env, p)
+    ex = exclude_bytes(p)
+    rc, text = doctor.note_add(p)
+    assert rc == 1 and "저장소에 올라가 있어" in text
+    assert (p / "CLAUDE.local.md").read_bytes() == b"mine\n"
+    assert exclude_bytes(p) == ex
+
+
+def test_add_refuses_hand_edited(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    assert doctor.note_add(p)[0] == 0
+    f = p / "CLAUDE.local.md"
+    edited = f.read_bytes().replace(doctor.NOTE_LINES[1].encode("utf-8"), "내가 바꾼 줄".encode("utf-8"))
+    assert edited != f.read_bytes()
+    f.write_bytes(edited)
+    rc, text = doctor.note_add(p)
+    assert rc == 1 and "손댄" in text
+    assert f.read_bytes() == edited
+
+
+def test_add_replaces_past_body(doctor, tmp_path, env, monkeypatch):
+    p = mkgit(tmp_path, env)
+    f = p / "CLAUDE.local.md"
+    f.write_bytes(b"# top\n" + old_block(doctor) + b"tail\n")
+    monkeypatch.setattr(doctor, "PAST_BODIES_SHA256", (old_sha(doctor),) + tuple(doctor.PAST_BODIES_SHA256))
+    rc, text = doctor.note_add(p)
+    assert rc == 0, text
+    assert f.read_bytes() == b"# top\n" + block(doctor) + b"tail\n"
+
+
+def test_add_order_exclude_before_file(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    (p / ".gitignore").write_bytes(b"!CLAUDE.local.md\n")
+    commit_all(env, p)
+    rc, text = doctor.note_add(p)
+    assert rc == 1 and "제외하지 않아" in text
+    assert not (p / "CLAUDE.local.md").exists()
+
+
+@pytest.mark.parametrize("with_claude", [False, True])
+def test_add_refuses_agents_only(doctor, tmp_path, env, with_claude):
+    p = mkgit(tmp_path, env)
+    (p / "AGENTS.md").write_bytes(b"# agents\n")
+    ex = exclude_bytes(p)
+    rc, text = doctor.note_add(p)
+    assert rc == 1 and "AGENTS.md" in text and "대신 읽어 주지 않" in text
+    assert not (p / "CLAUDE.local.md").exists()
+    assert exclude_bytes(p) == ex
+    shown = doctor.note_show(p)
+    assert "AGENTS.md" in shown
+    if with_claude:
+        (p / "CLAUDE.md").write_bytes(b"# claude\n")
+        rc, text = doctor.note_add(p)
+        assert rc == 0, text
+        assert (p / "CLAUDE.local.md").read_bytes() == block(doctor)
+
+
+def test_add_refusals_touch_nothing(doctor, tmp_path, env):
+    # 손댄 덩이 · broken 표시 · 추적되는 파일
+    cases = {
+        "edited": block(doctor).replace(doctor.NOTE_LINES[0].encode("utf-8"), "손댐".encode("utf-8")),
+        "broken": (doctor.NOTE_BEGIN + "\nx\n").encode("utf-8"),
+        "tracked": b"mine\n",
+    }
+    for name, content in cases.items():
+        p = mkgit(tmp_path, env, name)
+        (p / "CLAUDE.local.md").write_bytes(content)
+        if name == "tracked":
+            commit_all(env, p)
+        before = snap(p)
+        ex = exclude_bytes(p)
+        rc, text = doctor.note_add(p)
+        assert rc == 1, (name, text)
+        assert snap(p) == before, name
+        assert exclude_bytes(p) == ex, name
+
+
+# ---------- remove ----------
+
+def test_remove_exact(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    f = p / "CLAUDE.local.md"
+    f.write_bytes(b"# mine\nkeep")
+    before = f.read_bytes()
+    assert doctor.note_add(p)[0] == 0
+    ex = exclude_bytes(p)
+    rc, text = doctor.note_remove(p)
+    assert rc == 0, text
+    assert f.read_bytes() == before + b"\n"        # 덧붙일 때 붙인 줄바꿈 하나는 남는다
+    assert exclude_bytes(p) == ex
+    # 줄바꿈으로 끝나던 파일은 넣기 전과 바이트가 같다
+    f.write_bytes(b"# mine\nkeep\n")
+    before = f.read_bytes()
+    assert doctor.note_add(p)[0] == 0
+    assert doctor.note_remove(p)[0] == 0
+    assert f.read_bytes() == before
+
+
+def test_remove_crlf_body(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    f = p / "CLAUDE.local.md"
+    f.write_bytes(b"a\r\n" + block(doctor, "\r\n") + b"b\r\n")
+    rc, text = doctor.note_remove(p)
+    assert rc == 0, text
+    assert f.read_bytes() == b"a\r\nb\r\n"
+
+
+def test_remove_past_body(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    f = p / "CLAUDE.local.md"
+    f.write_bytes(b"a\n" + old_block(doctor) + b"b\n")
+    rc, text = doctor.note_remove(p)
+    assert rc == 1 and f.read_bytes() == b"a\n" + old_block(doctor) + b"b\n"
+    rc, text = doctor.note_remove(p, past=(old_sha(doctor),) + tuple(doctor.PAST_BODIES_SHA256))
+    assert rc == 0, text
+    assert f.read_bytes() == b"a\nb\n"
+
+
+def test_remove_hand_edited_untouched(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    assert doctor.note_add(p)[0] == 0
+    f = p / "CLAUDE.local.md"
+    edited = f.read_bytes().replace((doctor.NOTE_END + "\n").encode("utf-8"), ("내가 더한 줄\n" + doctor.NOTE_END + "\n").encode("utf-8"))
+    f.write_bytes(edited)
+    rc, text = doctor.note_remove(p)
+    assert rc == 1 and "손댄" in text
+    assert f.read_bytes() == edited
+
+
+@pytest.mark.parametrize("raw", [
+    "<!-- devkit:begin -->\nx\n",
+    "x\n<!-- devkit:end -->\n",
+    "<!-- devkit:begin -->\na\n<!-- devkit:end -->\n<!-- devkit:begin -->\nb\n<!-- devkit:end -->\n",
+])
+def test_remove_broken_markers(doctor, tmp_path, env, raw):
+    p = mkgit(tmp_path, env)
+    f = p / "CLAUDE.local.md"
+    f.write_bytes(raw.encode("utf-8"))
+    rc, text = doctor.note_remove(p)
+    assert rc == 1 and f.read_bytes() == raw.encode("utf-8")
+
+
+def test_remove_nothing_to_remove(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    rc, text = doctor.note_remove(p)
+    assert rc == 0 and "뺄 것이 없습니다" in text
+    assert not (p / "CLAUDE.local.md").exists()
+    (p / "CLAUDE.local.md").write_bytes(b"mine\n")
+    rc, text = doctor.note_remove(p)
+    assert rc == 0 and "뺄 것이 없습니다" in text
+    assert (p / "CLAUDE.local.md").read_bytes() == b"mine\n"
+
+
+def test_remove_leaves_empty_file(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    assert doctor.note_add(p)[0] == 0
+    rc, text = doctor.note_remove(p)
+    assert rc == 0, text
+    assert (p / "CLAUDE.local.md").read_bytes() == b""
+
+
+# ---------- show ----------
+
+def test_show_writes_nothing(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    (p / "CLAUDE.local.md").write_bytes(b"mine\n")
+    before = snap(p)
+    ex = exclude_bytes(p)
+    text = doctor.note_show(p)
+    for line in doctor.NOTE_LINES:
+        assert line in text
+    assert doctor.NOTE_WARN in text and doctor.DISABLE_HINT in text
+    assert snap(p) == before and exclude_bytes(p) == ex
+    fresh = mkgit(tmp_path, env, "fresh")
+    doctor.note_show(fresh)
+    assert not (fresh / "CLAUDE.local.md").exists()
+
+
+# ---------- 상수 · 글 ----------
+
+def test_past_has_current(doctor):
+    assert doctor.note_body_sha(list(doctor.NOTE_LINES)) in doctor.PAST_BODIES_SHA256
+    assert doctor.note_body_sha(list(doctor.NOTE_LINES)) == hashlib.sha256(("\n".join(doctor.NOTE_LINES) + "\n").encode("utf-8")).hexdigest()
+
+
+def test_note_body_sha_normalizes(doctor):
+    base = doctor.note_body_sha(["a", "b"])
+    assert doctor.note_body_sha(["\ufeffa", "b\r"]) == base
+
+
+def test_find_note_shapes(doctor):
+    b, e = doctor.NOTE_BEGIN, doctor.NOTE_END
+    assert doctor.find_note("x\ny\n") is None
+    assert doctor.find_note("x\n%s\na\n%s\ny\n" % (b, e)) == (1, 3)
+    assert doctor.find_note("%s\na\n" % b) == "broken"
+    assert doctor.find_note("%s\na\n%s\n" % (e, b)) == "broken"
+
+
+def test_note_lines_match_design(doctor):
+    assert len(doctor.NOTE_LINES) == 2
+    assert "devkit 상황표가 정한다" in doctor.NOTE_LINES[0]
+    assert "상황표가 부를 때만 돈다" in doctor.NOTE_LINES[1]
+
+
+def test_doctor_skill_note_line():
+    t = SKILL.read_text(encoding="utf-8")
+    for s in ("doctor.py note show", "doctor.py note add", "doctor.py note remove", "effort-router의 늘 발동을 이 프로젝트에서 멈춥니다"):
+        assert s in t, s
+
+
+def test_readme_note_line():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    assert "`CLAUDE.local.md`" in lines[3] and "`.devkit/screens.md`" in lines[3]
+    start = lines.index("## doctor")
+    nxt = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
+    body = "\n".join(lines[start:nxt])
+    for s in ("CLAUDE.local.md", "넣은 그대로일 때만 뺀다", "AGENTS.md"):
+        assert s in body, s
+    assert "막아 준다" not in "\n".join(lines)
+
+
+# ---------- 명령줄 ----------
+
+def run_cli(env, *args):
+    return subprocess.run([sys.executable, "-B", str(DOCTOR), *args], env=env, capture_output=True, timeout=60,
+                          stdin=subprocess.DEVNULL, cwd=env["HOME"])
+
+
+def test_note_cli(tmp_path, env):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    r = run_cli(env, "note", "show", "--project", str(plain))
+    assert r.returncode == 0, r.stderr
+    assert b"Traceback" not in r.stderr and "effort-router".encode("utf-8") in r.stdout
+    assert not (plain / "CLAUDE.local.md").exists()
+    for args in (("note",), ("note", "bogus"), ("note", "add", "--bogus")):
+        r = run_cli(env, *args)
+        assert r.returncode == 1 and "쓰는 법".encode("utf-8") in r.stdout and b"note add|remove|show" in r.stdout, args
+    r = run_cli(env, "note", "add", "--project", str(plain))
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (plain / "CLAUDE.local.md").exists()
+    r = run_cli(env, "note", "remove", "--project", str(plain))
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (plain / "CLAUDE.local.md").read_bytes() == b""
