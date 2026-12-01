@@ -10,7 +10,7 @@
 
 | # | 상황 | 차례를 정하는 쪽 | 부르는 방식 | 도구 | 없거나 깨졌을 때 |
 |---|---|---|---|---|---|
-| 1 | 한 장의 문이 「큰 일」로 가른 것 | `devkit:start`의 길 그대로. 그 길의 계획 걸음에서만 superpowers 계획 쓰기를 부품으로 쓴다 | Skill `superpowers:writing-plans` — 계획 파일을 쓰는 데까지만. 그 스킬이 끝에 묻는 실행 방식과 계획 머리에 적히는 「REQUIRED SUB-SKILL」 줄은 따르지 않는다 | `superpowers` | `devkit:start`의 길 그대로 |
+| 1 | 한 장의 문이 「큰 일」로 가른 것 | `devkit:start`의 길 그대로 | Skill `devkit:start` — 계획도 그 길에서 직접 적는다 | — | — |
 | 2 | 재현이 필요한 버그·성능·화면 똑같이 맞추기·밤새 돌리기·PR 머지까지 돌보기 | pstack의 해당 절차 | 아래 「이 PC의 도구」에 적힌 절차 파일 가운데 그 상황의 것을 Read해 따른다(Skill로는 잠겨 있다) | `pstack` | 한 장 + `devkit:check` |
 | 3 | 무엇을 만들지 갈리는 부탁(요구가 흐릿하다) | 맷포콕 `grilling` — 답이 모이면 이 표를 다시 본다 | Skill `mattpocock-skills:grilling`. 용어가 걸리면 이어서 Skill `mattpocock-skills:domain-modeling`(`grill-with-docs`는 부를 수 없게 잠겨 있다) | `mattpocock-skills` | `devkit:start`의 「묻는 법」 |
 | 4 | 한 장의 문에는 안 걸리지만 effort-router의 발동 조건에 걸리는 기능 추가·리팩터링(중간 크기 기능) | effort-router의 티어 차례(계획 → 검토 → 구현 → 리뷰) | 그 표의 역할 일꾼을 띄운다. effort-router 글은 `## 1. 티어 판정`과 `## 2. 라우팅 테이블` 두 절만 읽는다 | `effort-router` | 한 장 + `devkit:check` |
@@ -19,4 +19,5 @@
 - 어느 줄에서나: 기존 코드 살피기와 화면 표는 `devkit:find`, 끝은 `devkit:check`와 끝내기 전 점검.
 - 2번 줄은 값이 든다(같은 버그에 약 두 배) — 그래서 「재현이 필요한」 것만 2번 줄이다.
 - effort-router에서는 티어 판정과 역할표만 쓴다. 그 글이 권하는 다른 계층(작업 글을 바깥 서비스로 보내는 판단 계층·브라우저 실행 계층)은 부르지 않는다.
+- `superpowers`는 이 표의 어느 줄도 부르지 않는다. 아래 「이 PC의 도구」의 그 줄은 상태만 보인다 — 부르지도, 깔라고 권하지도 않는다.
 - 작업 기록이 열리는 일이면 그 기록에도 `가른 줄: <번호>번 · 부른 도구: <도구 또는 없음>` 한 줄을 적는다 — 이어 하는 대화가 같은 줄로 간다.

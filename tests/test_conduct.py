@@ -191,13 +191,19 @@ def test_conduct_md_shape():
     for r in rows:
         cells = r.split(" | ")
         ids |= set(re.findall(r"`([a-z0-9-]+)`", cells[4]))
-    assert ids == {t["id"] for t in real_tools()["tools"]}
+    # superpowers는 도구 목록에 남지만 표의 어느 줄도 부르지 않는다(모델 확인에서 계획 쓰기가 제 실행 방식을 물었다)
+    assert ids == {t["id"] for t in real_tools()["tools"]} - {"superpowers"}
+    assert rows[0].split(" | ")[3:] == ["Skill `devkit:start` — 계획도 그 길에서 직접 적는다", "—", "— |"]
+    assert lines.count("- `superpowers`는 이 표의 어느 줄도 부르지 않는다. 아래 「이 PC의 도구」의 그 줄은 상태만 보인다 — "
+                       "부르지도, 깔라고 권하지도 않는다.") == 1
+    assert t.count("superpowers") == 1
     skills = {p.parent.name for p in (KIT / "skills").glob("*/SKILL.md")}
     assert set(re.findall(r"devkit:([a-z-]+)", t)) <= skills
     for s in ("한 일에 차례를 정하는 쪽은 하나다", "줄이 겹치면 위쪽 줄이 이긴다", "걸리는지 애매하면 묻지 않고 아래쪽",
-              "크기 기준을 새로 만들지 않는다", "devkit 판정이 먼저다", "`superpowers:writing-plans`", "계획 파일을 쓰는 데까지만",
-              "REQUIRED SUB-SKILL", "`## 1. 티어 판정`", "`## 2. 라우팅 테이블`", "가른 줄:"):
+              "크기 기준을 새로 만들지 않는다", "devkit 판정이 먼저다", "`## 1. 티어 판정`", "`## 2. 라우팅 테이블`", "가른 줄:"):
         assert s in t, s
+    for s in ("writing-plans", "REQUIRED SUB-SKILL", "계획 파일을 쓰는 데까지만"):
+        assert s not in t, s
     assert ".py" not in t
     for w in BED_WORDS:
         assert w not in t, w
@@ -821,9 +827,6 @@ def test_conduct_hook_missing_script(tmp_path):
 # ---------- 한 장 한 줄 · start 두 줄 ----------
 
 RULE_LINE = "상황표가 같이 실렸으면 그 표의 줄을 먼저 본다 — 이 한 장의 세 가지는 어느 줄에서나 지킨다."
-PLAN_LINE = ("계획 걸음(만들기 전에 할 일을 글로 적는 때): 상황표가 실렸고 「이 PC의 도구」에 `superpowers`가 「있음」이면 "
-             "계획 파일은 Skill `superpowers:writing-plans`로 쓴다 — 계획 파일을 쓰는 데까지만이다. 그 스킬이 끝에 묻는 실행 방식과 "
-             "계획 머리의 「REQUIRED SUB-SKILL」 줄은 따르지 않고 이 길로 돌아와 만든다. 「있음」이 아니면 이 길 그대로 간다.")
 RECORD_LINE = "- 상황표가 실린 대화면 기록에 `가른 줄: <번호>번 · 부른 도구: <도구 또는 없음>` 한 줄을 적는다. 이어 하는 대화는 그 줄대로 간다."
 EFFORT_LINE = ("- 이 PC에 `effort-router`가 있으면 크기와 지날 단계는 devkit이, 누구(어느 모델)를 부를지는 그 표가 정한다. "
                "그 절차도 하고, 그 티어는 따로 판정한다.")
@@ -845,12 +848,14 @@ def test_rules_points_to_table():
     assert len(L) <= 40
 
 
-def test_start_plan_step_line():
+def test_start_has_no_plan_tool_step():
+    # 큰 일의 계획은 이 길에서 직접 적는다 — 남의 계획 쓰기 스킬을 부르는 걸음은 뺐다
     t, sec = start_section("## 두 길")
     L = sec.splitlines()
     big = next(i for i, x in enumerate(L) if x.startswith("**큰 일의 길:**"))
-    assert L.index(PLAN_LINE) == big + 1
-    assert t.splitlines().count(PLAN_LINE) == 1
+    assert L[big + 1].startswith("아래 하나를 다루는 코드면")
+    for s in ("superpowers", "writing-plans", "계획 걸음", "REQUIRED SUB-SKILL"):
+        assert s not in t, s
 
 
 def test_start_record_line():
