@@ -24,7 +24,7 @@ EXPECTED = {
         "id": "superpowers", "repo": "obra/superpowers", "license": "MIT", "plugin": "superpowers@claude-plugins-official",
         "install": ["claude plugin marketplace add anthropics/claude-plugins-official --scope local",
                     "claude plugin install superpowers@claude-plugins-official --scope local"], "call": "skill",
-        "probe": ["skills/writing-plans/SKILL.md"], "read": [], "read_sha256": {}, "use": True,
+        "probe": ["skills/writing-plans/SKILL.md"], "read": [], "read_sha256": {}, "use": False,
         "checked_version": "7.0.2", "checked_commit": "22f0b463e7a5e579904dd6211a520321035526f7", "checked_on": "2026-11-26"},
     "mattpocock-skills": {
         "id": "mattpocock-skills", "repo": "mattpocock/skills", "license": "MIT", "plugin": "mattpocock-skills@claude-plugins-official",
@@ -74,7 +74,8 @@ def test_tools_ids_and_calls():
     tools = real()["tools"]
     assert [t["id"] for t in tools] == ["superpowers", "mattpocock-skills", "pstack", "effort-router"]
     assert [t["call"] for t in tools] == ["skill", "skill", "read", "agent"]
-    assert all(t["use"] is True for t in tools)
+    assert [t["id"] for t in tools if t["use"] is not True] == ["superpowers"]  # 상황표가 부르지 않아 내려 둔 것
+    assert tools[0]["use"] is False
 
 
 def test_tools_known_values():

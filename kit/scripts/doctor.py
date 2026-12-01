@@ -420,6 +420,8 @@ def measure(kit, cfg, project, home, today, env=None):
     tools = data["tools"] if data is not None and not check_shape(data) else []
     dead = []
     for t in tools:
+        if t["use"] is False:
+            continue  # 내려 둔 도구는 표에 없어도 죽은 줄이 아니다
         if re.search(r"(?<![A-Za-z0-9-])%s(?![A-Za-z0-9-])" % re.escape(t["id"]), md) is None:
             dead.append("표에 없는 도구: %s" % t["id"])
     have = set(t["id"] for t in tools)
@@ -437,6 +439,8 @@ def measure(kit, cfg, project, home, today, env=None):
         today_d = None
     if today_d is not None:
         for t in tools:
+            if t["use"] is False:
+                continue  # 내려 둔 도구는 확인한 판을 올리지 않는다 — 낡았다고 세지 않는다
             try:
                 if (today_d - datetime.date.fromisoformat(t["checked_on"])).days > STALE_DAYS:
                     stale.append(t["id"])

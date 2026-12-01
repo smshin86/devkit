@@ -16,7 +16,7 @@
       ],
       "read": [],
       "read_sha256": {},
-      "use": true,
+      "use": false,
       "checked_version": "7.0.2",
       "checked_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
       "checked_on": "2026-11-26"

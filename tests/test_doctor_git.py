@@ -76,6 +76,7 @@ def world(tmp_path):
     for t in data["tools"]:
         if t["id"] == "superpowers":
             t["checked_version"], t["checked_commit"], t["checked_on"] = "7.0.2", "a" * 40, "2026-11-20"
+            t["use"] = True  # 진짜 목록에서는 내려 두었다 — 여기서는 켜서 Skill로 부르는 도구의 견본으로 쓴다
         if t["id"] == "pstack":
             t["checked_commit"] = "d" * 40
     tp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

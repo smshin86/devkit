@@ -67,10 +67,22 @@ def fake_world(tmp_path):
     return {"tmp": tmp_path, "home": home, "cfg": home / ".claude", "proj": proj, "env": genv(tmp_path)}
 
 
-def fake_repo(tmp_path):
-    """kit/를 tmp_path/repo/kit로 베껴 git 저장소로 만든다."""
+def sample_on(kit):
+    """사본의 도구 목록에서 superpowers만 켠다 — 진짜 목록에서는 내려 두었고(use 거짓), 사본에서는 Skill로 부르는 도구의 견본으로 쓴다."""
+    tp = Path(kit) / "tools.json"
+    data = json.loads(tp.read_text(encoding="utf-8"))
+    for t in data["tools"]:
+        if t["id"] == "superpowers":
+            t["use"] = True
+    tp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def fake_repo(tmp_path, sample=True):
+    """kit/를 tmp_path/repo/kit로 베껴 git 저장소로 만든다(sample이 거짓이면 진짜 목록 그대로)."""
     repo = tmp_path / "repo"
     shutil.copytree(str(KIT), str(repo / "kit"), ignore=shutil.ignore_patterns("__pycache__"))
+    if sample:
+        sample_on(repo / "kit")
     git(tmp_path, repo, "init", "-q", "-b", "main")
     git(tmp_path, repo, "add", "-A")
     git(tmp_path, repo, "commit", "-q", "-m", "init")
@@ -80,6 +92,7 @@ def fake_repo(tmp_path):
 def kit_copy(tmp_path):
     k = tmp_path / "k"
     shutil.copytree(str(KIT), str(k), ignore=shutil.ignore_patterns("__pycache__"))
+    sample_on(k)
     return k
 
 
@@ -328,7 +341,7 @@ def test_diag_tools_lines(doctor, tmp_path):
     conduct = sys.modules["conduct"]
     tools = {t["id"]: t for t in data["tools"]}
     assert list(tools) == ["superpowers", "mattpocock-skills", "pstack", "effort-router"]
-    for t in real_tools()["tools"]:
+    for t in json.loads((repo / "kit" / "tools.json").read_text(encoding="utf-8"))["tools"]:   # 견본 사본의 목록(superpowers를 켠 것)
         kind, line = conduct.tool_status(t, w["cfg"], w["proj"], w["home"])
         assert tools[t["id"]]["kind"] == kind and tools[t["id"]]["line"] == line
     assert [tools[i]["kind"] for i in ("mattpocock-skills", "pstack", "effort-router")] == ["missing"] * 3
@@ -520,6 +533,39 @@ def test_measure_dead_table_id_and_broken(doctor, tmp_path):
     assert any("ghost-tool" in d for d in m["dead"])
     assert any("superpowers" in d for d in m["dead"])
     assert m["stale"] == []
+
+
+def test_measure_skips_set_aside_tool(doctor, tmp_path):
+    # 내려 둔 도구(use 거짓)는 표에 이름이 없어도 · 확인한 지 오래돼도 · 깔린 것이 깨져도 죽은 줄·낡은 확인으로 세지 않는다
+    w = fake_world(tmp_path)
+    k = tmp_path / "k"
+    shutil.copytree(str(KIT), str(k), ignore=shutil.ignore_patterns("__pycache__"))
+    md = k / "conduct.md"
+    lines = [l for l in md.read_text(encoding="utf-8").splitlines() if "superpowers" not in l]
+    md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    root = install_tool(w, "superpowers")
+    (root / "skills" / "writing-plans" / "SKILL.md").unlink()
+    m = doctor.measure(k, w["cfg"], w["proj"], w["home"], "2030-01-01", env=w["env"])
+    assert m["dead"] == []
+    assert m["stale"] == ["mattpocock-skills", "pstack", "effort-router"]
+
+
+def test_diag_never_proposes_set_aside_tool(doctor, tmp_path):
+    # 진짜 목록 그대로: 빈 PC에서도 · 이미 깔린 PC에서도 doctor가 superpowers를 깔자·올리자·적자고 하지 않는다
+    w = fake_world(tmp_path)
+    repo = fake_repo(tmp_path, sample=False)
+    set_market(w, repo / "kit")
+    for step in ("없음", "있음"):
+        if step == "있음":
+            install_tool(w, "superpowers", scope="user", version="9.9.9")
+        data = dd(doctor, w, repo)
+        sp = next(t for t in data["tools"] if t["id"] == "superpowers")
+        assert sp["kind"] == "off", step
+        for t in data["todo"]:
+            blob = json.dumps(t, ensure_ascii=False)
+            assert "superpowers" not in blob, (step, blob)
+        assert "claude plugin install superpowers" not in doctor.diag_text(data), step
+    assert any("mattpocock-skills" in json.dumps(t, ensure_ascii=False) for t in data["todo"])
 
 
 def test_measure_hook_ms(doctor, tmp_path):

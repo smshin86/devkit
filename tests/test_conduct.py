@@ -42,9 +42,13 @@ def tool_of(tool_id):
 
 
 def fake_tools(mutate=None):
-    """진짜 도구 목록에서 read 도구의 지문과 확인한 판만 가짜 읽을 파일(zzFAKEvalue9)에 맞춘 것."""
+    """진짜 도구 목록에서 read 도구의 지문과 확인한 판만 가짜 읽을 파일(zzFAKEvalue9)에 맞춘 것.
+
+    superpowers는 진짜 목록에서는 내려 두었지만(use 거짓) 여기서는 켠다 — Skill로 부르는 도구의 견본으로 쓴다."""
     data = real_tools()
     for t in data["tools"]:
+        if t["id"] == "superpowers":
+            t["use"] = True
         if t["id"] == "pstack":
             t["read_sha256"] = {rel: FAKE_SHA for rel in t["read"]}
             t["checked_commit"] = "a" * 40
@@ -130,6 +134,25 @@ def base_env(w):
     return {"PATH": os.environ["PATH"], "HOME": str(w["home"]), "CLAUDE_CONFIG_DIR": str(w["cfg"])}
 
 
+SAMPLE = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _sample_kit(tmp_path_factory):
+    """견본 꾸러미 — 진짜 kit 사본에서 superpowers만 켠 것. 진짜 목록에서는 그 도구를 내려 두었으므로(use 거짓),
+    Skill로 부르는 도구의 상태를 보는 시험은 run()의 기본 훅으로 이 사본의 것을 돌린다."""
+    k = tmp_path_factory.mktemp("sample") / "k"
+    shutil.copytree(str(KIT), str(k), ignore=shutil.ignore_patterns("__pycache__"))
+    data = real_tools()
+    for t in data["tools"]:
+        if t["id"] == "superpowers":
+            t["use"] = True
+    (k / "tools.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    SAMPLE["conduct"] = k / "scripts" / "conduct.py"
+    yield
+    SAMPLE.clear()
+
+
 def run(w, stdin=None, env_extra=None, script=None):
     env = base_env(w)
     for k, v in (env_extra or {}).items():
@@ -140,7 +163,7 @@ def run(w, stdin=None, env_extra=None, script=None):
     if stdin is None:
         stdin = json.dumps({"cwd": str(w["proj"])})
     data = stdin.encode("utf-8") if isinstance(stdin, str) else stdin
-    return subprocess.run([sys.executable, str(script or CONDUCT)], input=data, cwd=str(w["proj"]), env=env,
+    return subprocess.run([sys.executable, str(script or SAMPLE["conduct"])], input=data, cwd=str(w["proj"]), env=env,
                           capture_output=True, timeout=30)
 
 
@@ -192,10 +215,12 @@ def test_conduct_md_shape():
         cells = r.split(" | ")
         ids |= set(re.findall(r"`([a-z0-9-]+)`", cells[4]))
     # superpowers는 도구 목록에 남지만 표의 어느 줄도 부르지 않는다(모델 확인에서 계획 쓰기가 제 실행 방식을 물었다)
-    assert ids == {t["id"] for t in real_tools()["tools"]} - {"superpowers"}
-    assert rows[0].split(" | ")[3:] == ["Skill `devkit:start` — 계획도 그 길에서 직접 적는다", "—", "— |"]
-    assert lines.count("- `superpowers`는 이 표의 어느 줄도 부르지 않는다. 아래 「이 PC의 도구」의 그 줄은 상태만 보인다 — "
+    assert ids == {t["id"] for t in real_tools()["tools"] if t["use"]}
+    assert [t["id"] for t in real_tools()["tools"] if not t["use"]] == ["superpowers"]
+    assert rows[0].split(" | ")[3:] == ["Skill `devkit:start`", "—", "한 장 |"]
+    assert lines.count("- `superpowers`는 이 표의 어느 줄도 부르지 않는다(아래 「이 PC의 도구」에 「쓰지 않기로 내려 둠」으로 나온다) — "
                        "부르지도, 깔라고 권하지도 않는다.") == 1
+    assert "도구 칸이 `—`인 줄은 볼 도구가 없다" in t and "(도구 칸이 `—`인 줄은 `없음`)" in t
     assert t.count("superpowers") == 1
     skills = {p.parent.name for p in (KIT / "skills").glob("*/SKILL.md")}
     assert set(re.findall(r"devkit:([a-z-]+)", t)) <= skills
@@ -473,6 +498,32 @@ def test_read_no_commit_but_hash_ok(tmp_path):
     r = run(w, script=script)
     sane(r)
     assert status(r, "pstack").startswith("있음 · 절차 파일을 Read한다")
+
+
+def test_real_kit_superpowers_is_off(tmp_path):
+    # 진짜 꾸러미: superpowers는 깔려 있든 없든 「내려 둠」으로만 나온다 — 부르는 법도 설치 명령도 싣지 않는다
+    w = fake_world(tmp_path)
+    for step in ("없음", "있음"):
+        if step == "있음":
+            install_tool(w, "superpowers")
+        r = run(w, script=CONDUCT)
+        assert r.returncode == 0 and r.stderr == b"", step
+        assert status(r, "superpowers") == "쓰지 않기로 내려 둠 · 그 줄은 한 장대로", step
+        b = block(r)
+        assert "superpowers@claude-plugins-official" not in b and "writing-plans" not in b, step
+        assert status(r, "mattpocock-skills").startswith("없음"), step
+
+
+def test_kit_has_no_plan_skill_text():
+    # 남의 계획 쓰기 스킬을 부르는 글이 꾸러미 어디에도 다시 생기지 않는다 — 도구 목록의 probe 한 줄만 남는다
+    hits = []
+    for f in sorted(KIT.rglob("*")):
+        if not f.is_file() or "__pycache__" in f.parts or f.suffix not in (".md", ".py", ".json"):
+            continue
+        for i, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if "writing-plans" in line or "REQUIRED SUB-SKILL" in line or "계획 걸음" in line:
+                hits.append((str(f.relative_to(KIT)), line.strip()))
+    assert hits == [("tools.json", '"skills/writing-plans/SKILL.md"')], hits
 
 
 def test_use_false(tmp_path):
@@ -853,7 +904,6 @@ def test_start_has_no_plan_tool_step():
     t, sec = start_section("## 두 길")
     L = sec.splitlines()
     big = next(i for i, x in enumerate(L) if x.startswith("**큰 일의 길:**"))
-    assert L[big + 1].startswith("아래 하나를 다루는 코드면")
     for s in ("superpowers", "writing-plans", "계획 걸음", "REQUIRED SUB-SKILL"):
         assert s not in t, s
 
