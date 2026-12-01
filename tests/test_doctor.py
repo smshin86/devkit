@@ -565,6 +565,9 @@ def test_diag_never_proposes_set_aside_tool(doctor, tmp_path):
             blob = json.dumps(t, ensure_ascii=False)
             assert "superpowers" not in blob, (step, blob)
         assert "claude plugin install superpowers" not in doctor.diag_text(data), step
+    # 깔린 판(9.9.9)이 확인한 판과 달라도 확인한 판을 덮어쓰지 않는다
+    real = json.loads((repo / "kit" / "tools.json").read_text(encoding="utf-8"))
+    assert doctor.plan_record(real, w["cfg"], w["proj"], w["home"], "2026-12-01") is None
     assert any("mattpocock-skills" in json.dumps(t, ensure_ascii=False) for t in data["todo"])
 
 

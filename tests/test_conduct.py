@@ -220,7 +220,10 @@ def test_conduct_md_shape():
     assert rows[0].split(" | ")[3:] == ["Skill `devkit:start`", "—", "한 장 |"]
     assert lines.count("- `superpowers`는 이 표의 어느 줄도 부르지 않는다(아래 「이 PC의 도구」에 「쓰지 않기로 내려 둠」으로 나온다) — "
                        "부르지도, 깔라고 권하지도 않는다.") == 1
-    assert "도구 칸이 `—`인 줄은 볼 도구가 없다" in t and "(도구 칸이 `—`인 줄은 `없음`)" in t
+    # `—` 줄은 「있음」 확인을 건너뛴다 — 「도구가 없는 줄」로 읽혀 큰 일마다 헛된 알림이 나오지 않게 한 문장으로 따로 적는다
+    assert ("「있음」이 아니면(줄이 없어도 같다), 또는 부르다가 실패하면" in t
+            and "도구 칸이 `—`인 줄은 이 확인 없이 부르는 방식대로 간다(그 줄의 「없거나 깨졌을 때」 칸은 부르다가 실패했을 때만 쓴다)." in t)
+    assert "(도구 칸이 `—`인 줄은 `없음`)" in t
     assert t.count("superpowers") == 1
     skills = {p.parent.name for p in (KIT / "skills").glob("*/SKILL.md")}
     assert set(re.findall(r"devkit:([a-z-]+)", t)) <= skills
@@ -900,10 +903,11 @@ def test_rules_points_to_table():
 
 
 def test_start_has_no_plan_tool_step():
-    # 큰 일의 계획은 이 길에서 직접 적는다 — 남의 계획 쓰기 스킬을 부르는 걸음은 뺐다
+    # 큰 일의 길에는 계획 걸음이 없다 — 남의 계획 쓰기 스킬을 부르는 걸음은 뺐다
     t, sec = start_section("## 두 길")
     L = sec.splitlines()
-    big = next(i for i, x in enumerate(L) if x.startswith("**큰 일의 길:**"))
+    big = [x for x in L if x.startswith("**큰 일의 길:**")]
+    assert len(big) == 1 and "계획" not in big[0]
     for s in ("superpowers", "writing-plans", "계획 걸음", "REQUIRED SUB-SKILL"):
         assert s not in t, s
 
