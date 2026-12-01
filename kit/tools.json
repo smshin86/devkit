@@ -75,9 +75,9 @@
         "skills/poteto-mode/playbooks/babysit.md": "06fed1fa997c8899d7365fb0f21c0177084fcb8d0561841d2eca753660f63a85"
       },
       "use": true,
-      "checked_version": "0.15.48",
-      "checked_commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665",
-      "checked_on": "2026-11-26"
+      "checked_version": "0.15.50",
+      "checked_commit": "43fc4fd50d73f4f32cca95cf8563a4c7b24b80c9",
+      "checked_on": "2026-12-01"
     },
     {
       "id": "effort-router",

@@ -44,7 +44,7 @@ EXPECTED = {
             PB + "visual-parity.md": "950ca51999a6454c98eee6bcbc3d1bbe501a4e3a5d5439b6f6ddc378991b256c",
             PB + "autonomous-run.md": "613c7b3079779ecfa27e1fb41a082711b5a1207e720b87f75c3aaa9b25aac480",
             PB + "babysit.md": "06fed1fa997c8899d7365fb0f21c0177084fcb8d0561841d2eca753660f63a85"},
-        "use": True, "checked_version": "0.15.48", "checked_commit": "b1fbf4b60ac6813b4583ccc356850dafcf492665", "checked_on": "2026-11-26"},
+        "use": True, "checked_version": "0.15.50", "checked_commit": "43fc4fd50d73f4f32cca95cf8563a4c7b24b80c9", "checked_on": "2026-12-01"},
     "effort-router": {
         "id": "effort-router", "repo": "acc0mplish/Effort-Router", "license": "NONE", "plugin": "",
         "install": ["hand", "https://github.com/acc0mplish/Effort-Router"], "call": "agent",
