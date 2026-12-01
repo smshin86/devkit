@@ -702,8 +702,8 @@ def self_in_proc(doctor, w):
     return doctor.self_check(w["cfg"], w["proj"], w["repo"] / "kit", w["home"], w["env"])
 
 
-def test_in_place_live_default_false(doctor):
-    assert doctor.IN_PLACE_LIVE is False
+def test_in_place_live_default_true(doctor):
+    assert doctor.IN_PLACE_LIVE is True
 
 
 def test_self_in_place(doctor, tmp_path, monkeypatch):
@@ -730,16 +730,16 @@ def test_self_in_place_version_differs(doctor, tmp_path, monkeypatch):
 
 
 def test_self_cli_in_place_default(tmp_path):
-    # 상수를 건드리지 않은 실제 실행: directory 마켓 기록은 판이 같아도 「새 대화부터 적용」이라고 하지 않는다
+    # 상수를 건드리지 않은 실제 실행: directory 마켓 기록은 판이 같으면 올리는 명령 없이 「새 대화부터 적용」이다
     w = world(tmp_path)
     set_market(w)
     add_devkit(w, "local", version=repo_ver(w))
     rc, out, err = run(w, "self", "--repo", str(w["repo"]))
-    assert rc == 2, out
+    assert rc == 0, out
     assert "in-place" in out
-    assert "적용 여부를 확인하지 못했습니다" in out
-    assert "claude plugin update devkit@devkit --scope local" in out
-    assert "새 대화부터 적용됩니다" not in out
+    assert "새 대화부터 적용됩니다" in out
+    assert "claude plugin update" not in out
+    assert "적용 여부를 확인하지 못했습니다" not in out
 
 
 @pytest.mark.parametrize("version", ["same", "0.0.1"])

@@ -647,8 +647,9 @@ def _diag_main(argv):
 
 # ---------- 쓰는 갈래: pull · record · read-diff · accept-read · self ----------
 
-# directory 마켓의 훅이 마켓 폴더에서 바로 도는 것이 이 PC에서 확인되면 True. 확인 전에는 False(늘 올리는 명령을 보인다 — 다시 쳐도 해가 없다).
-IN_PLACE_LIVE = False
+# directory 마켓의 플러그인은 마켓 폴더에서 바로 돈다(Claude Code 2.1.333에서 확인 — 깔린 기록의 cache 사본은 쓰이지 않는다).
+# 사본에서 도는 판이 나오면 False로 — 그때는 늘 올리는 명령을 보인다(다시 쳐도 해가 없다).
+IN_PLACE_LIVE = True
 
 RE_HEX40 = re.compile(r"[0-9a-f]{40}")
 RE_REMOTE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
