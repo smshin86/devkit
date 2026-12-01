@@ -1096,7 +1096,7 @@ def _update_cmd(r):
 
 def self_check(cfg, project, here, home=None, env=None, repo=None):
     """(rc, 글). 깔린 devkit 기록마다: in-place는 IN_PLACE_LIVE가 참이고 판이 같을 때만 새 대화부터 적용(rc 0),
-    그 밖(IN_PLACE_LIVE가 거짓이거나 판이 다름)은 update 명령을 찍는다(rc 2).
+    그 밖(IN_PLACE_LIVE가 거짓이거나 판이 다름)은 update 명령을 찍는다(rc 2). 저장소 판을 못 읽으면 명령 없이 멈춘다(rc 1).
     copy는 kit/에 커밋하지 않은 것이 없을 때만 update 명령(rc 2), 있으면 rc 1. 범위를 넓히는 명령은 찍지 않는다."""
     me = self_state(cfg, project, here, home, env)
     if repo is None and me["repo"] is not None:
@@ -1113,13 +1113,18 @@ def self_check(cfg, project, here, home=None, env=None, repo=None):
             lines.append("%s: 프로젝트 폴더가 없어져 건드리지 않습니다" % tag)
             continue
         if r["where"] == "in-place":
-            same = ver != "" and r["version"] == ver
+            if ver == "":
+                lines.append("%s: 저장소의 판을 읽지 못했습니다 — 깔린 것이 도는지 말할 수 없습니다"
+                             "(`kit/.claude-plugin/plugin.json`을 보세요)" % tag)
+                rcs.append(1)
+                continue
+            same = r["version"] == ver
             if IN_PLACE_LIVE and same:
                 lines.append("%s: 새 대화부터 적용됩니다" % tag)
                 rcs.append(0)
                 continue
             if IN_PLACE_LIVE:
-                lines.append("%s: 새 대화부터 적용됩니다(저장소 판 %s와 달라 올리기도 권합니다)" % (tag, ver or "?"))
+                lines.append("%s: 새 대화부터 적용됩니다(저장소 판 %s와 달라 올리기도 권합니다)" % (tag, ver))
             else:
                 lines.append("%s: 적용 여부를 확인하지 못했습니다 — 마켓 폴더에서 바로 도는 Claude Code면 새 대화부터 적용되고, "
                              "사본에서 도는 판이면 판 번호를 올린 뒤 아래 명령을 쳐야 반영됩니다" % tag)

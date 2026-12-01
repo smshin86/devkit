@@ -725,8 +725,44 @@ def test_self_in_place_version_differs(doctor, tmp_path, monkeypatch):
     rc, text = self_in_proc(doctor, w)
     assert rc == 2, text
     assert "새 대화부터 적용됩니다" in text
+    assert "저장소 판 %s와 달라 올리기도 권합니다" % repo_ver(w) in text
     assert "claude plugin update devkit@devkit --scope local" in text
     assert "--scope user" not in text and "uninstall" not in text
+
+
+def test_self_cli_in_place_default_version_differs(tmp_path):
+    # 상수를 건드리지 않은 실제 실행: 판이 다르면 「적용됩니다」에 올리는 명령이 붙고 승인을 기다린다
+    w = world(tmp_path)
+    set_market(w)
+    add_devkit(w, "local", version="0.0.1")
+    rc, out, err = run(w, "self", "--repo", str(w["repo"]))
+    assert rc == 2, out
+    assert "저장소 판 %s와 달라 올리기도 권합니다" % repo_ver(w) in out
+    assert "claude plugin update devkit@devkit --scope local" in out
+    assert "적용 여부를 확인하지 못했습니다" not in out
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("broken", ["missing", "garbage", "no-version"])
+def test_self_in_place_repo_version_unreadable(doctor, tmp_path, monkeypatch, live, broken):
+    # 저장소 판을 못 읽으면 「판이 달라」도 「적용됩니다」도 말하지 않고, 올리는 명령 없이 멈춘다
+    w = world(tmp_path)
+    set_market(w)
+    add_devkit(w, "local", version=repo_ver(w))
+    pj = w["repo"] / "kit" / ".claude-plugin" / "plugin.json"
+    if broken == "missing":
+        pj.unlink()
+    elif broken == "garbage":
+        pj.write_text("{", encoding="utf-8")
+    else:
+        pj.write_text('{"name": "devkit"}', encoding="utf-8")
+    monkeypatch.setattr(doctor, "IN_PLACE_LIVE", live)
+    rc, text = self_in_proc(doctor, w)
+    assert rc == 1, text
+    assert "저장소의 판을 읽지 못했습니다" in text
+    assert "새 대화부터 적용됩니다" not in text
+    assert "달라" not in text
+    assert "claude plugin update" not in text
 
 
 def test_self_cli_in_place_default(tmp_path):
