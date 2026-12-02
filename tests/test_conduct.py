@@ -978,3 +978,36 @@ def test_home_or_above(tmp_path):
     link = tmp_path / "ln"; link.symlink_to(home)
     assert c.home_or_above(link, home) is True
     assert c.home_or_above(home, None) is False
+
+
+# ---------- 0.10.1 T2 ----------
+
+def test_reaches_stops_at_own_git(tmp_path):
+    c = load_conduct()
+    outer = tmp_path / "outer"; _head(outer)
+    rec = {"scope": "local", "projectPath": str(outer)}
+    plain = outer / "p1"; plain.mkdir()
+    own = outer / "p2"; _head(own)
+    deep = own / "x"; deep.mkdir()
+    assert c.reaches(rec, outer) is True
+    assert c.reaches(rec, plain) is True
+    assert c.reaches(rec, own) is False
+    assert c.reaches(rec, deep) is False
+    assert c.reaches({"scope": "local", "projectPath": str(own)}, deep) is True
+    assert c.reaches({"scope": "project", "projectPath": str(plain)}, plain) is True    # 기록이 저장소 안 하위 폴더 — 맨 위는 그 위
+    assert c.reaches({"scope": "user"}, own) is True
+
+
+def test_hook_tool_line_stops_at_own_git(tmp_path):
+    # 바깥 저장소 맨 위에 깐 도구: 제 .git 없는 하위 폴더에는 실리고, 제 git 저장소인 하위 폴더에는 「다른 폴더에만 깔림」
+    w = fake_world(tmp_path)
+    outer = tmp_path / "outer"; _head(outer)
+    install_tool(w, "superpowers", scope="local", project=outer)
+    plain = outer / "plain"; plain.mkdir()
+    own = outer / "own"; _head(own)
+    r = run(dict(w, proj=plain))
+    sane(r)
+    assert status(r, "superpowers").startswith("있음 · Skill로 부른다")
+    r = run(dict(w, proj=own))
+    sane(r)
+    assert status(r, "superpowers") == "깨짐(다른 폴더에만 깔림) · doctor를 돌려 보세요 · 그동안은 한 장대로"
