@@ -622,7 +622,9 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
         if kind == "ok" and t["call"] == "skill" and rec is not None:
             differs = (row["version"] != "" and t["checked_version"] != "" and row["version"] != t["checked_version"]) or \
                       (row["commit"] != "" and t["checked_commit"] != "" and not row["commit"].startswith(t["checked_commit"]))
-            if differs:
+            if differs and _lower_version(row["version"], t["checked_version"]):
+                me["notices"].append(SKIP_LOWER % (t["id"], row["version"], t["checked_version"]))
+            elif differs:
                 record_ids.append(t["id"])
         if rec is not None and kind != "off" and row["scope"] in SCOPES:
             ip = rec.get("installPath")
@@ -760,6 +762,7 @@ def _diag_main(argv):
 IN_PLACE_LIVE = True
 
 RE_HEX40 = re.compile(r"[0-9a-f]{40}")
+RE_APPROVED_PULL = re.compile(r"([0-9a-f]{40}):([0-9a-f]{40})")
 RE_REMOTE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 RE_SHOWN_NAME = re.compile(r"[A-Za-z0-9._/@+-]{1,200}")
 HOOK_PREFIXES = ("kit/hooks/", "kit/scripts/")
@@ -768,7 +771,7 @@ MAX_SHOWN = 60
 TOOLS_REL = "kit/tools.json"
 COMMIT_MSG = "도구 목록 — 확인한 판 적기(doctor)"
 MSG_NO_REPO = "devkit 저장소를 찾지 못했습니다 — `--repo DIR`로 알려 주세요"
-USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fetch] | pull [--approved <커밋>] | record [--today D] | "
+USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fetch] | pull [--approved <원격 커밋>:<내 자리 커밋>] | record [--today D] | "
          "read-diff <id> | accept-read <id> --commit <커밋> [--today D] | self [--after --scope S [--project DIR]] "
          "| note add|remove|show [--project DIR] (pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
 
@@ -845,8 +848,12 @@ def _json_at(repo, env, spec):
 
 def pull(repo, approved=None, env=None):
     """(rc, 글). 원격이 앞선 만큼을 fast-forward로만 당긴다. 보인 것과 합친 것은 같은 U다."""
-    if approved is not None and RE_HEX40.fullmatch(approved) is None:
-        return (1, "--approved는 40자 커밋이어야 합니다")
+    approved_pair = None
+    if approved is not None:
+        m = RE_APPROVED_PULL.fullmatch(approved)
+        if m is None:
+            return (1, "--approved는 <원격 커밋>:<내 자리 커밋> 꼴이어야 합니다 — doctor.py pull이 보이는 줄을 그대로 쓴다")
+        approved_pair = (m.group(1), m.group(2))
     remote, up, problem = _track(repo, env)
     if problem is not None:
         return (1, "당기지 않습니다: " + problem)
@@ -869,8 +876,11 @@ def pull(repo, approved=None, env=None):
         return (1, "당기지 않습니다: 뒤처진 수를 세지 못했습니다")
     if behind == 0:
         return (0, "뒤진 것 없음")
-    if approved is not None and approved != u:
-        return (1, "보인 뒤에 원격이 또 바뀌었습니다")
+    h = _rev(repo, env, "HEAD")
+    if h is None or RE_HEX40.fullmatch(h) is None:
+        return (1, "당기지 않습니다: 내 자리의 커밋을 읽지 못했습니다")
+    if approved_pair is not None and approved_pair != (u, h):
+        return (1, "보인 뒤에 원격이나 내 자리가 바뀌었습니다")
     rc, raw = _git(repo, "diff", "--name-only", "--no-renames", "-z", "HEAD.." + u, "--", env_extra=env)
     if rc != 0:
         return (1, "당기지 않습니다: 바뀐 파일을 읽지 못했습니다")
@@ -881,7 +891,7 @@ def pull(repo, approved=None, env=None):
     if not go and approved is None:
         lines = ["원격이 %d 커밋 앞서 있고 아래 파일이 바뀝니다(승인이 필요함)" % behind]
         lines.extend(_file_lines(names) or ["(바뀐 파일 없음)"])
-        lines.append("승인되면: doctor.py pull --approved " + u)
+        lines.append("승인되면: doctor.py pull --approved " + u + ":" + h)
         return (2, "\n".join(lines))
     rc, _o = _git(repo, "merge", "--ff-only", u, env_extra=env)
     if rc != 0 or _rev(repo, env, "HEAD") != u:
@@ -891,9 +901,26 @@ def pull(repo, approved=None, env=None):
 
 # ----- record -----
 
-def plan_record(data, cfg, project, home, today):
+RE_PLAIN_VERSION = re.compile(r"[0-9]+(\.[0-9]+)+")
+SKIP_LOWER = "적지 않음: %s — 이 PC의 깔린 판 %s가 적힌 판 %s보다 낮습니다"
+
+
+def _lower_version(installed, written):
+    """깔린 판이 적힌 판보다 낮으면 참. 둘 다 ASCII 숫자 덩이를 점으로 이은 꼴일 때만 견주고(짧은 쪽은 0으로 채움), 아니면 거짓(견줄 수 없음)."""
+    if RE_PLAIN_VERSION.fullmatch(installed) is None or RE_PLAIN_VERSION.fullmatch(written) is None:
+        return False
+    a = [int(x) for x in installed.split(".")]
+    b = [int(x) for x in written.split(".")]
+    n = max(len(a), len(b))
+    a += [0] * (n - len(a))
+    b += [0] * (n - len(b))
+    return tuple(a) < tuple(b)
+
+
+def plan_record(data, cfg, project, home, today, skipped=None):
     """새 목록(dict) 또는 None(바꿀 것 없음). skill 도구만: 깔린 기록이 있고 상태가 ok이며
-    (판, 커밋)이 확인한 것과 다르면 (checked_version, checked_commit, checked_on)을 (판, 커밋, today)로. read·agent 도구는 건드리지 않는다."""
+    (판, 커밋)이 확인한 것과 다르면 (checked_version, checked_commit, checked_on)을 (판, 커밋, today)로. read·agent 도구는 건드리지 않는다.
+    깔린 판이 적힌 판보다 낮으면 적지 않고 skipped(목록이면)에 (도구, 깔린 판, 적힌 판)을 더한다."""
     c = _conduct()
     new = json.loads(json.dumps(data))
     changed = False
@@ -909,6 +936,10 @@ def plan_record(data, cfg, project, home, today):
         ver = _str(rec.get("version"))
         sha = _str(rec.get("gitCommitSha"))
         if ver == "" or RE_VERSION.fullmatch(ver) is None or not (sha == "" or RE_COMMIT.fullmatch(sha)):
+            continue
+        if _lower_version(ver, t["checked_version"]):
+            if skipped is not None:
+                skipped.append((t["id"], ver, t["checked_version"]))
             continue
         if sha == "" and ver == t["checked_version"]:
             continue
@@ -1892,10 +1923,13 @@ def _write_cmd_main(cmd, argv):
         data = load_tools(repo / "kit" / "tools.json")
         if data is None or check_shape(data):
             return _emit(1, "도구 목록을 읽지 못하거나 꼴이 틀립니다")
-        new = plan_record(data, cfg, project, home, today)
+        skipped = []
+        new = plan_record(data, cfg, project, home, today, skipped)
+        head_lines = [SKIP_LOWER % s for s in skipped]
         if new is None:
-            return _emit(0, "적을 것 없음")
-        return _emit(*write_record(repo, new))
+            return _emit(0, "\n".join(head_lines + ["적을 것 없음"]))
+        rc, text = write_record(repo, new)
+        return _emit(rc, "\n".join(head_lines + [text]))
     except Exception as e:
         return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
 

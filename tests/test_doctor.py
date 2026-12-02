@@ -980,3 +980,66 @@ def test_skill_test_break_line():
     lines = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8").splitlines()
     i = next(i for i, l in enumerate(lines) if l.startswith("- 승인받은 글·코드 고침"))
     assert lines[i + 1] == "- 시험이 깨지면 시험 파일을 스스로 고치지 않는다 — 멈추고, 깨진 시험 이름과 함께 알린다(그 고침은 커밋·푸시하지 않는다)."
+
+
+# ---------- 0.10.2 012 ----------
+
+@pytest.mark.parametrize("installed,written,lower", [
+    ("1.3.0", "1.3.1", True),
+    ("1.3.1", "1.3.0", False),
+    ("1.9.0", "1.10.0", True),            # 글자로 견주면 뒤집히는 쌍
+    ("1.10.0", "1.9.0", False),
+    ("1.3", "1.3.0", False),              # 0 채움만 다르면 같은 판
+    ("1.3.0", "1.3", False),
+    ("0a1b2c3d4e5f", "1.3.1", False),     # 커밋 해시 꼴은 견줄 수 없음
+    ("1.3.0", "0a1b2c3d4e5f", False),
+    ("v1.2.3", "1.3.0", False),
+    ("1.3.0-beta", "1.3.1", False),
+    ("7", "8", False),                    # 숫자 하나는 견줄 수 없음
+    ("", "1.0", False),
+    ("١.٢", "2.0", False),                # 아라비아 숫자는 ASCII가 아님
+    ("1.２", "1.3", False),               # 전각 숫자도 마찬가지
+])
+def test_lower_version_cases(doctor, installed, written, lower):
+    assert doctor._lower_version(installed, written) is lower
+
+
+def test_plan_record_keeps_higher_written(doctor, tmp_path):
+    """다시 일으켜 보는 시험 — 적힌 판이 더 높으면 낮은 깔린 판으로 덮지 않는다(고침 전에는 1.3.0으로 덮었다)."""
+    w, repo = world_with_repo(tmp_path)
+    data = json.loads((repo / "kit" / "tools.json").read_text(encoding="utf-8"))
+    sp = next(t for t in data["tools"] if t["id"] == "superpowers")
+    sp["checked_version"] = "1.3.1"
+    install_tool(w, "superpowers", version="1.3.0")
+    skipped = []
+    assert doctor.plan_record(data, w["cfg"], w["proj"], w["home"], "2026-12-02", skipped) is None
+    assert skipped == [("superpowers", "1.3.0", "1.3.1")]
+    sp["checked_version"] = "1.10.0"
+    (w["cfg"] / "plugins" / "installed_plugins.json").unlink()      # 깔린 기록을 한 줄만 두려고 지운다
+    install_tool(w, "superpowers", version="1.9.0")
+    skipped = []
+    assert doctor.plan_record(data, w["cfg"], w["proj"], w["home"], "2026-12-02", skipped) is None
+    assert skipped == [("superpowers", "1.9.0", "1.10.0")]
+    assert doctor.plan_record(data, w["cfg"], w["proj"], w["home"], "2026-12-02") is None      # skipped 없이 불러도 같은 답
+
+
+@pytest.mark.parametrize("ver", ["0a1b2c3d4e5f", "v1.2.3", "1.3.0-beta"])
+def test_plan_record_unrankable_version_still_written(doctor, tmp_path, ver):
+    w, repo = world_with_repo(tmp_path)
+    data = json.loads((repo / "kit" / "tools.json").read_text(encoding="utf-8"))
+    next(t for t in data["tools"] if t["id"] == "superpowers")["checked_version"] = "1.3.1"
+    install_tool(w, "superpowers", version=ver)
+    skipped = []
+    new = doctor.plan_record(data, w["cfg"], w["proj"], w["home"], "2026-12-02", skipped)
+    assert new is not None and skipped == []
+    assert next(t for t in new["tools"] if t["id"] == "superpowers")["checked_version"] == ver
+
+
+def test_diag_lower_version_notice(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "superpowers", version="7.0.1")        # 적힌 판은 7.0.2
+    data = dd(doctor, w, repo)
+    assert not any("doctor.py record" in (t["cmd"] or "") for t in data["todo"])
+    want = doctor.SKIP_LOWER % ("superpowers", "7.0.1", "7.0.2")
+    assert want in data["self"]["notices"]
+    assert "- 알림: 적지 않음: superpowers — 이 PC의 깔린 판 7.0.1가 적힌 판 7.0.2보다 낮습니다" in doctor.diag_text(data).splitlines()

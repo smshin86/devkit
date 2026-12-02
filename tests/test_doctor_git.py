@@ -547,7 +547,7 @@ def test_pull_other_files_needs_approval(tmp_path, path):
         assert all(ln.startswith("[훅 코드]") for ln in lines)
     else:
         assert not any("[훅 코드]" in ln for ln in lines)
-    assert out.splitlines()[-1] == "승인되면: doctor.py pull --approved " + remote_head(w)
+    assert out.splitlines()[-1] == "승인되면: doctor.py pull --approved " + remote_head(w) + ":" + before
 
 
 def test_pull_rename_shows_original_name(tmp_path):
@@ -590,13 +590,19 @@ def test_pull_approved(tmp_path):
     rc, out, err = run(w, "pull")
     assert rc == 2
     c = out.splitlines()[-1].split()[-1]
+    r, h = c.split(":")
+    assert h == before
     rc, out2, err = run(w, "pull", "--approved", "f" * 40)
     assert rc == 1 and head(w) == before
+    assert "<원격 커밋>:<내 자리 커밋> 꼴" in out2
+    rc, out2, err = run(w, "pull", "--approved", "f" * 40 + ":" + before)
+    assert rc == 1 and head(w) == before
+    assert "보인 뒤에 원격이나 내 자리가 바뀌었습니다" in out2
     rc, out2, err = run(w, "pull", "--approved", "zz")
     assert rc == 1 and head(w) == before
     rc, out2, err = run(w, "pull", "--approved", c)
     assert rc == 0, out2
-    assert head(w) == c == remote_head(w)
+    assert head(w) == r == remote_head(w)
 
 
 def test_pull_nothing_behind(tmp_path):
@@ -1034,3 +1040,91 @@ def test_self_in_place_dirty_gone_no_notice(doctor, tmp_path, monkeypatch):
 def test_skill_report_notice_sentence():
     t = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8")
     assert "`self`가 찍은 `(알림)` 줄은 보고에 그대로 옮긴다" in t.splitlines()[-1]
+
+
+# ---------- 0.10.2 009 ----------
+
+def test_pull_approved_reset_after_show(tmp_path):
+    """다시 일으켜 보는 시험 — 보인 뒤 내 자리를 뒤로 물리고 보인 표로 --approved를 치면 합치지 않는다.
+    고침 전에는 같은 표가 옛 꼴 거절(40자 커밋이어야)로 떨어지고, 옛 꼴 원격 커밋 하나만 주면 뒤로 물린 자리부터 합쳤다."""
+    w = pull_world(tmp_path)
+    a = head(w)
+    git(w, w["repo"], "commit", "-q", "--allow-empty", "-m", "b")
+    git(w, w["repo"], "push", "-q", "origin", "main")
+    b = head(w)
+    other_push(w, {"kit/conduct.md": "\n"})
+    rc, out, err = run(w, "pull")
+    assert rc == 2, out
+    token = out.splitlines()[-1].split()[-1]
+    c = remote_head(w)
+    assert token == c + ":" + b
+    git(w, w["repo"], "reset", "-q", "--hard", "HEAD~1")
+    assert head(w) == a
+    rc, out, err = run(w, "pull", "--approved", token)
+    assert rc == 1, out
+    assert "보인 뒤에 원격이나 내 자리가 바뀌었습니다" in out
+    assert head(w) == a
+
+
+def test_pull_approved_head_moved(tmp_path):
+    """보인 뒤 내 자리만 원격 쪽으로 앞으로 감(원격은 그대로) — 같은 표로는 합치지 않는다."""
+    w = pull_world(tmp_path)
+    other_push(w, {"kit/conduct.md": "\n"})
+    other_push(w, {"kit/conduct.md": "\n"})
+    rc, out, err = run(w, "pull")
+    assert rc == 2, out
+    token = out.splitlines()[-1].split()[-1]
+    git(w, w["repo"], "merge", "-q", "--ff-only", "origin/main~1")
+    moved = head(w)
+    assert moved != token.split(":")[1] and moved != remote_head(w)
+    rc, out, err = run(w, "pull", "--approved", token)
+    assert rc == 1, out
+    assert "보인 뒤에 원격이나 내 자리가 바뀌었습니다" in out
+    assert head(w) == moved
+    assert remote_head(w) == token.split(":")[0]
+
+
+def test_pull_old_form_refused(tmp_path):
+    w = pull_world(tmp_path)
+    before = head(w)
+    other_push(w, {"kit/conduct.md": "\n"})
+    rc, out, err = run(w, "pull", "--approved", remote_head(w))
+    assert rc == 1, out
+    assert "--approved는 <원격 커밋>:<내 자리 커밋> 꼴이어야 합니다 — doctor.py pull이 보이는 줄을 그대로 쓴다" in out
+    assert head(w) == before
+
+
+def test_usage_pull_new_form(tmp_path):
+    w = pull_world(tmp_path)
+    rc, out, err = run(w, "pull", "--bogus")
+    assert rc == 1
+    assert "pull [--approved <원격 커밋>:<내 자리 커밋>]" in out
+    assert "pull [--approved <커밋>]" not in out
+
+
+# ---------- 0.10.2 012 ----------
+
+def test_record_lower_version_skips(tmp_path):
+    w = ready(tmp_path, version="7.0.1")                   # 적힌 판은 7.0.2
+    b, n, r = tools_bytes(w), count(w), remote_head(w)
+    rc, out, err = run(w, "record", "--today", "2026-11-27")
+    assert rc == 0, out
+    assert out.splitlines() == ["적지 않음: superpowers — 이 PC의 깔린 판 7.0.1가 적힌 판 7.0.2보다 낮습니다", "적을 것 없음"]
+    unchanged(w, b, n, r)
+
+
+def test_record_lower_version_other_tool_still_written(tmp_path):
+    """한 도구가 낮아 건너뛰어도 적을 다른 도구가 있으면 머리 줄 뒤에 적은 결과가 이어진다."""
+    w = ready(tmp_path, version="7.0.1")
+    data = json.loads(tools_bytes(w).decode("utf-8"))
+    mp = tool_of(data, "mattpocock-skills")
+    install(w, "mattpocock-skills", version="9.9.9", sha="c" * 40)
+    assert mp["checked_version"] != "9.9.9"
+    n = count(w)
+    rc, out, err = run(w, "record", "--today", "2026-11-27")
+    assert out.splitlines()[0] == "적지 않음: superpowers — 이 PC의 깔린 판 7.0.1가 적힌 판 7.0.2보다 낮습니다"
+    assert rc == 0, out
+    assert tool_of(head_tools(w), "superpowers")["checked_version"] == "7.0.2"
+    assert tool_of(head_tools(w), "mattpocock-skills")["checked_version"] == "9.9.9"
+    assert count(w) == n + 1
+
