@@ -65,9 +65,11 @@ def home_dir():
 
 
 def _tilde(p):
-    """홈(realpath) 아래 길이면 ~ 로 줄여 찍는다. 아니면 그대로."""
+    """홈(realpath) 자체면 ~, 그 아래 길이면 ~/… 로 줄여 찍는다. 아니면 그대로."""
     p = str(p)
     home = os.path.realpath(home_dir()).rstrip(os.sep)
+    if home and p == home:
+        return "~"
     if p.startswith(home + os.sep):
         return "~" + p[len(home):]
     return p

@@ -403,6 +403,21 @@ def test_remove_allowed_at_home(tmp_path):
     assert log_lines(tmp_path) == ["claude plugin uninstall devkit@devkit --scope local"]
 
 
+def test_tilde_home_itself(tmp_path, monkeypatch):
+    e = make_env(tmp_path)
+    home = Path(e["HOME"]); home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    assert install._tilde(home) == "~"
+    assert install._tilde(home / "p") == "~/p"
+    assert install._tilde(tmp_path / "other") == str(tmp_path / "other")
+    # 홈에서 --remove: 「설정에서 뺀 곳」에 홈 길 전체(계정 이름이 든 길)가 찍히지 않는다
+    r = subprocess.run([sys.executable, str(SCRIPT), "--remove"], env=e, cwd=str(home), stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "설정에서 뺀 곳: ~/.claude/settings.local.json" in r.stdout.splitlines()
+    assert os.path.realpath(str(home)) not in r.stdout
+
+
 def test_install_says_scope_and_doctor(tmp_path):
     r = inst(env=make_env(tmp_path))
     assert r.returncode == 0, r.stdout + r.stderr
