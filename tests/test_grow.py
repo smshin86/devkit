@@ -4,6 +4,7 @@ import ast
 import itertools
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -520,7 +521,7 @@ def test_held_only(w):
     assert rc == 0
     lines = text.splitlines()
     assert lines[0] == "맞출 것 없음 — 걸린 줄 1개(올리지 않음)"
-    assert "- %s — 이름이 들어 있음" % held in lines
+    assert "%s — 이름이 들어 있음" % held in lines
     assert grow.MSG_HELD_HOW in lines
     assert text.count("demo-app") == 1
     assert w.pc_lines() == [held]
@@ -534,7 +535,7 @@ def test_show_with_one_held(w):
     lines = text.splitlines()
     assert rc == 2
     assert L(1) in lines and L(2) in lines
-    assert "걸린 줄 1개(올리지 않음):" in lines and "- %s — 이름이 들어 있음" % held in lines
+    assert "걸린 줄 1개(올리지 않음):" in lines and "%s — 이름이 들어 있음" % held in lines
     assert "내려올 줄: 0줄" in lines
     assert lines[-1].startswith("승인되면: doctor.py grow --approved ")
     assert held not in lines
@@ -547,7 +548,7 @@ def test_held_bad_form_and_copy_bad(w):
     rc, text = w.first()
     lines = text.splitlines()
     assert rc == 0 and "내려받았습니다: 1줄" in lines
-    assert "걸린 줄 1개(올리지 않음):" in lines and "- %s — 꼴이 다름" % bad_pc in lines
+    assert "걸린 줄 1개(올리지 않음):" in lines and "%s — 꼴이 다름" % bad_pc in lines
     assert "사본 쪽의 꼴이 다른 줄 1개는 내려받지 않음" in lines
     assert "쓰레기" not in w.pc_file().read_text(encoding="utf-8")
 
@@ -845,12 +846,9 @@ def test_unknown_just_before_upload_passes(monkeypatch, w):
 
 
 def test_push_rejected(w):
-    hook = w.remote / "hooks" / "pre-receive"
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    os.chmod(str(hook), 0o755)
     w.write_pc([L(1)])
     rc, text = w.first()
+    (w.remote / "refs" / "heads" / "main.lock").write_text("", encoding="utf-8")    # 사본 쪽 가지가 잠겨 올리기가 거절된다
     rc, text = w.go(approved=token_of(text))
     lines = text.splitlines()
     assert rc == 1
@@ -922,7 +920,7 @@ def test_grow_python38_and_imports():
     tree = ast.parse(src, feature_version=(3, 8))
     for pat in PY39:
         assert re.search(pat, src, re.M) is None, pat
-    allowed = {"os", "sys", "re", "subprocess", "hashlib", "datetime", "pathlib", "shutil", "conduct", "results"}
+    allowed = {"os", "sys", "re", "subprocess", "hashlib", "datetime", "pathlib", "shutil", "shlex", "conduct", "results"}
     seen = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -1298,9 +1296,15 @@ def test_run_scrubs_repo_pointing_env_and_pins_common_dir_for_copy(monkeypatch):
     assert e["GIT_COMMON_DIR"] == "/h/.devkit-grow/copy.git"
     for k in ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_DEFAULT_HASH"):
         assert k not in e
-    # extra가 덮을 수 없다
-    grow._run(["--git-dir=/h/c.git", "x"], env, extra={"GIT_AUTHOR_NAME": "devkit"})
-    assert calls[-1]["GIT_COMMON_DIR"] == "/h/c.git" and calls[-1]["GIT_AUTHOR_NAME"] == "devkit"
+    # extra가 덮을 수 없다 — 못 박기는 extra 뒤이고, extra로 걷어 낸 열쇠가 다시 들어오지도 못한다(GIT_INDEX_FILE · 이름 · 시각은 그대로 먹는다)
+    grow._run(["--git-dir=/h/c.git", "x"], env, extra={"GIT_AUTHOR_NAME": "devkit", "GIT_COMMON_DIR": "/evil", "GIT_DIR": "/evil",
+                                                       "GIT_INDEX_FILE": "/h/c.git/tmp-index"})
+    e = calls[-1]
+    assert e["GIT_COMMON_DIR"] == "/h/c.git" and e["GIT_AUTHOR_NAME"] == "devkit" and e["GIT_INDEX_FILE"] == "/h/c.git/tmp-index"
+    assert "GIT_DIR" not in e
+    grow._run(["status"], env, extra={"GIT_COMMON_DIR": "/evil", "GIT_OBJECT_DIRECTORY": "/evil", "GIT_INDEX_FILE": "/idx"})
+    e = calls[-1]
+    assert "GIT_COMMON_DIR" not in e and "GIT_OBJECT_DIRECTORY" not in e and e["GIT_INDEX_FILE"] == "/idx"
 
 
 def test_scan_names_adds_git_top_of_project(w):
@@ -1315,3 +1319,206 @@ def test_scan_names_adds_git_top_of_project(w):
     w.proj = deep
     rc, text = w.first()
     assert rc == 0 and "걸린 줄 1개" in text and "이름이 들어 있음" in text
+
+
+# ---------- 0.10.2 리뷰 고침 물결 3 ----------
+
+def _devkit_like(w, name="devkit-like"):
+    """작업 폴더가 있는 devkit 꼴 폴더 — w.remote의 지금 모습(커밋 하나)을 복제하되 원격 이름은 지운다(주소 견줌이 아니라 뿌리 확인을 보려고)."""
+    d = w.tmp / name
+    sh(w.env, "clone", "-q", str(w.remote), d)
+    sh(w.env, "remote", "remove", "origin", cwd=d)
+    return d
+
+
+def test_copy_that_holds_devkit_root_commit_stops_when_devkit_clone_is_behind(monkeypatch, w):
+    w.seed_lines([L(1)])                                   # c1 — devkit 꼴 폴더가 가진 만큼
+    d = _devkit_like(w)
+    w.seed_lines([L(1), L(2)])                             # c2 — 사본 쪽만 앞선다
+    head = w.remote_head()
+    assert sh(w.env, "-C", d, "cat-file", "-e", head + "^{commit}", check=False).returncode != 0   # 뒤처진 복제는 c2를 모른다
+    monkeypatch.setattr(grow, "devkit_root", lambda: d)
+    w.write_pc([L(7), L(8)])
+    before = w.pc_file().read_bytes()
+    rc, text = w.go(copy=str(w.remote), unverified=True)
+    assert (rc, text) == (1, MSG_SELF_TXT)
+    assert "승인되면" not in text
+    assert w.remote_head() == head
+    assert w.pc_file().read_bytes() == before
+    assert w.go() == (1, MSG_SELF_TXT)
+
+
+def test_copy_with_other_root_passes_the_self_check(monkeypatch, w):
+    other = w.tmp / "other-devkit"
+    sh(w.env, "init", "-q", "-b", "main", other)
+    sh(w.env, "-c", "user.name=zz", "-c", "user.email=zz@example.org", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty",
+       "-m", "unrelated", cwd=other)
+    w.seed_lines([L(1)])
+    monkeypatch.setattr(grow, "devkit_root", lambda: other)
+    rc, text = w.go(copy=str(w.remote), unverified=True)
+    assert rc == 0, text
+
+
+def test_copy_root_check_skipped_when_devkit_has_no_roots(monkeypatch, w):
+    w.seed_lines([L(1)])
+    empty = w.tmp / "empty-devkit"
+    sh(w.env, "init", "-q", "-b", "main", empty)           # 커밋이 없는 저장소 — rev-list가 뿌리를 못 읽는다
+    monkeypatch.setattr(grow, "devkit_root", lambda: empty)
+    rc, text = w.go(copy=str(w.remote), unverified=True)
+    assert rc == 0, text
+
+
+def _hook_remote(w, marker, name="pre-receive"):
+    hook = w.remote / "hooks" / name
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\ntouch %s\nexit 1\n" % marker, encoding="utf-8")
+    os.chmod(str(hook), 0o755)
+
+
+def test_upload_to_local_copy_does_not_run_its_receive_hooks(w):
+    marker = w.tmp / "RECEIVE-HOOK-RAN"
+    _hook_remote(w, marker, "pre-receive")
+    _hook_remote(w, marker, "update")
+    _hook_remote(w, marker, "post-receive")
+    w.write_pc([L(1)])
+    rc, text = w.first()
+    assert rc == 2
+    assert w.go(approved=token_of(text)) == (0, "올렸습니다: 1줄")
+    assert not marker.exists()
+    assert w.remote_blob() == (L(1) + "\n").encode("utf-8")
+
+
+def test_upload_to_local_copy_ignores_hooks_path_in_its_config(w):
+    marker = w.tmp / "CONFIG-HOOK-RAN"
+    other = w.tmp / "elsewhere-hooks"
+    other.mkdir()
+    hook = other / "pre-receive"
+    hook.write_text("#!/bin/sh\ntouch %s\nexit 1\n" % marker, encoding="utf-8")
+    os.chmod(str(hook), 0o755)
+    sh(w.env, "--git-dir=" + str(w.remote), "config", "core.hooksPath", str(other))
+    w.write_pc([L(1)])
+    rc, text = w.first()
+    assert w.go(approved=token_of(text)) == (0, "올렸습니다: 1줄")
+    assert not marker.exists()
+    assert w.remote_blob() == (L(1) + "\n").encode("utf-8")
+
+
+def _push_args_of(monkeypatch, w, url):
+    """사본 주소를 url로 두고 올리기만 불러 본다 — push는 막아 인자만 붙들고 나머지 git은 진짜로 돈다."""
+    assert w.first()[0] == 0
+    sh(w.env, "config", "--file", str(grow.copy_dir(w.home) / "config"), "remote.origin.url", url)
+    pushes = []
+    real = grow._run
+
+    def watch(args, env, **kw):
+        if "push" in args:
+            pushes.append(list(args))
+            return (0, b"", None)
+        return real(args, env, **kw)
+
+    monkeypatch.setattr(grow, "_run", watch)
+    assert grow._upload(w.home, w.env, ZERO, b"", [L(1)]) is None
+    assert len(pushes) == 1
+    return pushes[0]
+
+
+def test_push_to_local_copy_gets_receive_pack_with_quoted_no_hooks(monkeypatch, w):
+    args = _push_args_of(monkeypatch, w, str(w.remote))
+    mine = [a for a in args if a.startswith("--receive-pack=")]
+    nh = str(grow.copy_dir(w.home) / "no-hooks")
+    assert mine == ["--receive-pack=git -c core.hooksPath=%s receive-pack" % shlex.quote(nh)]
+    assert args.index(mine[0]) > args.index("push") and args.index(mine[0]) < args.index("origin")
+
+
+@pytest.mark.parametrize("url", ["https://example.org/zz/demo-app.git", "ssh://git@example.org/zz/demo-app.git", "git@example.org:zz/demo-app.git"])
+def test_push_to_network_copy_gets_no_receive_pack(monkeypatch, w, url):
+    args = _push_args_of(monkeypatch, w, url)
+    assert not any("receive-pack" in a for a in args)
+
+
+def test_push_quotes_a_no_hooks_path_with_special_chars(monkeypatch, tmp_path):
+    odd = tmp_path / "w'y$z"                                # 셸이 읽으면 달라지는 글자(공백은 주소가 거절한다)
+    odd.mkdir()
+    w = World(odd)
+    args = _push_args_of(monkeypatch, w, str(w.remote))
+    nh = str(grow.copy_dir(w.home) / "no-hooks")
+    assert "--receive-pack=git -c core.hooksPath=%s receive-pack" % shlex.quote(nh) in args
+    assert shlex.split(args[args.index("push") + 1][len("--receive-pack="):]) == ["git", "-c", "core.hooksPath=" + nh, "receive-pack"]
+
+
+def test_norm_drops_name_before_host_of_https_address():
+    assert grow.norm("https://someone@example.com/o/devkit.git") == grow.norm("https://example.com/o/devkit")
+    assert grow.norm("https://someone@example.com:443/o/devkit.git") == "example.com/o/devkit"
+    assert grow.norm("https://SomeOne@www.Example.com/o/devkit.git/") == "example.com/o/devkit"
+    assert grow.norm("https://someone@example.com/o/devkit.git") != grow.norm("https://example.com/o/other")
+
+
+def test_address_equal_to_devkit_origin_with_name_is_refused(tmp_path):
+    env = genv(tmp_path)
+    fake = tmp_path / "fake-devkit"
+    sh(env, "init", "-q", fake)
+    sh(env, "remote", "add", "origin", "https://someone@example.org/zz/demo-kit.git", cwd=fake)
+    assert grow.check_address("https://example.org/zz/demo-kit.git", fake, env) == grow.MSG_FORM_SELF
+    # 주소에 이름이 든 꼴 자체의 거절은 그대로다
+    assert grow.check_address("https://someone@example.org/zz/other.git", fake, env) == grow.MSG_FORM_TOKEN
+
+
+def _objects_link(w, marker):
+    cd = grow.copy_dir(w.home)
+    other = w.tmp / "other-objects"
+    shutil.copytree(str(cd / "objects"), str(other))
+    shutil.rmtree(str(cd / "objects"))
+    (cd / "objects").symlink_to(other)
+
+
+def _refs_link(w, marker):
+    cd = grow.copy_dir(w.home)
+    other = w.tmp / "other-refs"
+    shutil.copytree(str(cd / "refs"), str(other))
+    shutil.rmtree(str(cd / "refs"))
+    (cd / "refs").symlink_to(other)
+
+
+def _alternates_file(w, marker):
+    cd = grow.copy_dir(w.home)
+    (cd / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (cd / "objects" / "info" / "alternates").write_text(str(w.tmp / "someone-elses-objects") + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("tamper", [_objects_link, _refs_link, _alternates_file])
+def test_place_objects_refs_links_and_alternates_stop_before_any_copy_git_call(monkeypatch, w, tamper):
+    assert w.first()[0] == 0
+    w.seed_lines([L(1)])
+    tamper(w, None)
+    calls = []
+    real = grow._run
+
+    def watch(args, env, **kw):
+        if any(str(a).startswith("--git-dir=") for a in args):
+            calls.append(args)
+        return real(args, env, **kw)
+
+    monkeypatch.setattr(grow, "_run", watch)
+    got = [w.go(), w.go(copy=str(w.remote), unverified=True)]
+    assert calls == []
+    assert got == [(1, MSG_CONFIG_TXT)] * 2
+    assert grow.place_ok(w.home) is False
+
+
+def test_fresh_copy_passes_the_place_check(w):
+    assert w.first()[0] == 0
+    assert grow.place_ok(w.home) is True
+
+
+def test_held_line_is_shown_without_a_second_list_mark(w):
+    held = L(3, reason="demo-app 에서 헤맴")
+    w.proj = w.tmp / "demo-app"
+    w.write_pc([L(1), held])
+    rc, text = w.first()
+    lines = text.splitlines()
+    assert rc == 2
+    assert not any(l.startswith("- - ") for l in lines)
+    assert "%s — 이름이 들어 있음" % held in lines
+    rc, text = w.go(approved=token_of(text))
+    assert not any(l.startswith("- - ") for l in text.splitlines())
+    assert "%s — 이름이 들어 있음" % held in text.splitlines()

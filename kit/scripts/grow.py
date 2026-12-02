@@ -13,6 +13,7 @@ import datetime
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,6 +30,10 @@ RE_BAD_CHARS = re.compile(r"[\s\x00-\x1f\x7f]")
 RE_SSH = re.compile(r"ssh://(?:[^@/]+@)?([^/:@]+)(?::[0-9]+)?/(.+)")
 RE_SCP = re.compile(r"[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):([^/].*)")
 RE_MASK = re.compile("[\x00-\x1f\x7f‎‏‪-‮⁦-⁩  ]")
+
+_SCRUB = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+          "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_DEFAULT_HASH")
+RE_OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 _AUTH = ("authentication failed", "could not read username", "could not read password", "terminal prompts disabled",
          "permission denied (publickey", "invalid username or password", "http basic: access denied", "returned error: 401", "returned error: 403")
@@ -100,14 +105,10 @@ def classify(stderr_text, timed_out):
 def _run(args, env, net=False, iso=None, cwd=None, extra=None):
     """git을 부른다. (rc, 표준 출력 bytes, 낱말 또는 None). rc 0이면 낱말은 None. stderr는 돌려주지 않는다."""
     e = dict(os.environ if env is None else env)
-    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_DEFAULT_HASH"):
+    for k in _SCRUB:
         e.pop(k, None)
     e["GIT_TERMINAL_PROMPT"] = "0"
     e["GCM_INTERACTIVE"] = "never"
-    if args and str(args[0]).startswith("--git-dir="):
-        # copy.git을 겨누는 호출(G(home)) — copy.git/commondir 파일이 설정을 다른 폴더에서 읽게 하지 못하도록 못 박는다
-        e["GIT_COMMON_DIR"] = os.path.abspath(str(args[0])[len("--git-dir="):])
     run_cwd = cwd
     if iso is not None:
         home, gitconfig = iso
@@ -120,7 +121,11 @@ def _run(args, env, net=False, iso=None, cwd=None, extra=None):
         e["GIT_CEILING_DIRECTORIES"] = os.path.realpath(os.path.dirname(str(home)))   # 홈이 git 저장소여도 위로 올라가 읽지 않게
         run_cwd = str(home)
     if extra:
-        e.update(extra)
+        # 부르는 쪽이 얹는 값은 걷어 낸 열쇠를 되살리지 못한다 — 다만 GIT_INDEX_FILE은 올리기가 일부러 얹는 것이라 그대로 먹는다
+        e.update((k, v) for k, v in extra.items() if k not in _SCRUB or k == "GIT_INDEX_FILE")
+    if args and str(args[0]).startswith("--git-dir="):
+        # copy.git을 겨누는 호출(G(home)) — copy.git/commondir 파일이 설정을 다른 폴더에서 읽게 하지 못하도록 extra 뒤에 못 박는다
+        e["GIT_COMMON_DIR"] = os.path.abspath(str(args[0])[len("--git-dir="):])
     try:
         p = subprocess.run(["git"] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            env=e, cwd=None if run_cwd is None else str(run_cwd), timeout=20 if net else 60)
@@ -155,12 +160,13 @@ def https_form(addr):
 
 
 def norm(addr):
-    """견줌 꼴. 네트워크 주소는 <호스트>/<길>을 소문자로 · 호스트 앞의 `www.` · 기본 포트 `:443` · 겹친 `/`를 접고 끝 `/` → `.git` → `/` 차례로 뗀 것 · 이 PC의 길은 realpath."""
+    """견줌 꼴. 네트워크 주소는 <호스트>/<길>을 소문자로 · 호스트 앞의 `<이름>@` · `www.` · 기본 포트 `:443` · 겹친 `/`를 접고 끝 `/` → `.git` → `/` 차례로 뗀 것 · 이 PC의 길은 realpath."""
     hf = https_form(addr)
     if hf is None:
         return os.path.realpath(addr) if _is_local(addr) else addr
     s = hf[len("https://"):].lower()
     host, _sl, path = s.partition("/")
+    host = host.rpartition("@")[2]                      # 호스트 앞의 <이름>@
     if host.endswith(":443"):
         host = host[:-4]
     if host.startswith("www."):
@@ -328,20 +334,20 @@ def _copy_url(home, env):
 
 
 def place_ok(home):
-    """copy.git의 자리 꼴 — copy.git · no-hooks가 링크 아닌 폴더 · no-hooks가 빔 · config가 링크 아닌 보통 파일 · commondir 없음.
+    """copy.git의 자리 꼴 — copy.git · no-hooks · objects · refs가 링크 아닌 폴더 · no-hooks가 빔 · config가 링크 아닌 보통 파일 · commondir · objects/info/alternates 없음.
     git을 부르지 않고 파일 시스템만 본다(copy.git을 겨누는 첫 git 호출 앞에서 쓴다)."""
     cd = copy_dir(home)
     nh = cd / "no-hooks"
     cfg = cd / "config"
     try:
-        for d in (cd, nh):
+        for d in (cd, nh, cd / "objects", cd / "refs"):
             if os.path.islink(str(d)) or not os.path.isdir(str(d)):
                 return False
         if os.listdir(str(nh)):
             return False
         if os.path.islink(str(cfg)) or not os.path.isfile(str(cfg)):
             return False
-        return not os.path.lexists(str(cd / "commondir"))
+        return not os.path.lexists(str(cd / "commondir")) and not os.path.lexists(str(cd / "objects" / "info" / "alternates"))
     except OSError:
         return False
 
@@ -503,7 +509,7 @@ def compare(pc_lines, copy_text, names):
 
 def _held_block(held, head):
     out = [head]
-    out.extend("- %s — %s" % (l, w) for (l, w) in held)
+    out.extend("%s — %s" % (l, w) for (l, w) in held)
     out.append(MSG_HELD_HOW)
     return out
 
@@ -585,7 +591,12 @@ def _upload(home, env, commit, copy_raw, ups):
         if rc != 0:
             return w or "그 밖"
         new = out.decode("utf-8", errors="replace").strip()
-        rc, _o, w = _run(gg + ["push", "origin", "%s:refs/heads/main" % new], env, net=True)
+        push = ["push"]
+        url = _copy_url(home, env)
+        if url is not None and _is_local(url):
+            # 이 PC의 길이면 git이 그 저장소에서 receive-pack을 따로 띄워 -c 값이 닿지 않는다 — 그 저장소의 훅이 돌지 않게 받는 쪽 명령에 직접 준다
+            push.append("--receive-pack=git -c core.hooksPath=%s receive-pack" % shlex.quote(str(cd / "no-hooks")))
+        rc, _o, w = _run(gg + push + ["origin", "%s:refs/heads/main" % new], env, net=True)
         if rc != 0:
             return w or "그 밖"
         rc, _o, w = _run(gg + ["update-ref", "refs/remotes/origin/main", new], env)
@@ -601,7 +612,8 @@ def _upload(home, env, commit, copy_raw, ups):
 
 
 def _fetch(home, env, root=None):
-    """(상태, 값). 상태 'ok' 값 (old, new) · 'err' 값 (rc, 글). new가 None이면 빈 사본. root(devkit 저장소)가 git 저장소이고 받은 커밋이 그 객체에 있으면 err."""
+    """(상태, 값). 상태 'ok' 값 (old, new) · 'err' 값 (rc, 글). new가 None이면 빈 사본.
+    root(devkit 저장소)가 git 저장소이고 받은 커밋이 그 객체에 있거나 그 저장소의 뿌리 커밋이 받은 사본에 있으면 err(두 방향)."""
     gg = G(home)
     rc, out, _w = _run(gg + ["rev-parse", "--verify", "-q", "refs/remotes/origin/main^{commit}"], env)
     old = out.decode("utf-8", errors="replace").strip() if rc == 0 and out.strip() else None
@@ -624,6 +636,15 @@ def _fetch(home, env, root=None):
         rc, _o, _w = _run(["-C", str(root), "cat-file", "-e", new + "^{commit}"], env)
         if rc == 0:
             return "err", (1, MSG_SELF_COPY)
+        # 반대 방향 — devkit의 복제가 원격보다 뒤처졌으면 위 확인이 지나가므로, devkit의 뿌리 커밋이 받은 사본에 있는지도 본다
+        rc, out, _w = _run(["-C", str(root), "rev-list", "--max-parents=0", "HEAD"], env)
+        if rc == 0:
+            for r in out.decode("utf-8", errors="replace").split():
+                if RE_OID.fullmatch(r) is None:
+                    continue
+                rc, _o, _w = _run(gg + ["cat-file", "-e", r + "^{commit}"], env)
+                if rc == 0:
+                    return "err", (1, MSG_SELF_COPY)
     return "ok", (old, new)
 
 

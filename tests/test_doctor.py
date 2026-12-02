@@ -1144,18 +1144,40 @@ def test_diag_does_not_reach_the_copy_over_the_network(doctor, tmp_path, monkeyp
         raise AssertionError("진단이 맞추기를 불렀다")
 
     real = grow._run
+    seen = []
+
+    def only_config_file(args):
+        a = [str(x) for x in args]
+        seen.append(a)
+        # 진단이 사본에 하는 git은 설정 한 줄을 읽는 `config --file <파일> …` 하나뿐이다 — 그 밖의 호출은 어느 것이든 터진다
+        if a[:2] != ["config", "--file"]:
+            raise AssertionError("진단이 설정 읽기 밖의 git을 불렀다: " + (a[0] if a else ""))
 
     def guard(args, env, net=False, **kw):
-        # state가 설정 한 줄을 읽는 로컬 git은 지나가고, 망에 나가는 호출과 사본을 받는 명령은 불리면 터진다
-        if net or any(a in args for a in ("ls-remote", "fetch", "push", "clone")):
+        if net:
             raise AssertionError("진단이 사본에 망을 냈다")
+        only_config_file(args)
         return real(args, env, net=net, **kw)
 
+    class SubprocessGuard(object):
+        """grow가 _run을 거치지 않고 subprocess를 곧장 부르는 길도 같은 잣대로 막는다."""
+        PIPE = subprocess.PIPE
+        DEVNULL = subprocess.DEVNULL
+        TimeoutExpired = subprocess.TimeoutExpired
+
+        @staticmethod
+        def run(cmd, *a, **k):
+            assert cmd[0] == "git"
+            only_config_file(cmd[1:])
+            return subprocess.run(cmd, *a, **k)
+
+    monkeypatch.setattr(grow, "subprocess", SubprocessGuard)
     monkeypatch.setattr(grow, "run", boom)
     monkeypatch.setattr(grow, "_run", guard)
     data = dd(doctor, w, repo)
     # 불리면 터지는 것으로 바꿔 끼웠다 — diag_data가 불렀다면 data["grow"]가 {"error": ...}가 된다
     assert "error" not in data["grow"] and data["grow"]["copy"] is not None
+    assert seen and all(a[:2] == ["config", "--file"] for a in seen)           # 시험이 실제로 git 호출을 지켜보았다
     assert "## 자라는 목록" in doctor.diag_text(data)
 
 
