@@ -804,3 +804,103 @@ def test_skill_note_item_0101():
     assert "진단의 「할 일」에 그 줄이 나온 때" in t and "doctor.py note show --project <지금 프로젝트>" in t
     assert "(이 프로젝트에서 부른 때만)" not in t
     assert "`accept-read`)과 `note`에는" in t.splitlines()[7]
+
+
+# ---------- 0.10.1 T10 ----------
+
+HEAD_FMT = "- devkit이 켜진 곳: %d곳(깔린 기록 기준 · 설정에서 꺼 둔 곳 · 폴더가 없어진 곳도 센다)"
+ALERT = "- (알림) 줄인 자리의 길 전체는 ~/.claude/plugins/installed_plugins.json 의 projectPath 칸에 있습니다"
+
+
+def _fake_head(d):
+    (d / ".git").mkdir(parents=True, exist_ok=True)
+    (d / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+
+def test_places_three(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    rv = repo_version(repo)
+    add_devkit(w, "local", project=w["proj"], version=rv)
+    add_devkit(w, "local", project=w["home"] / "other", version=rv)
+    add_devkit(w, "local", project=tmp_path / "바깥 폴더" / "zz" / "p3", version=rv)
+    lines = doctor.diag_text(dd(doctor, w, repo)).splitlines()
+    i = lines.index(HEAD_FMT % 3)
+    assert lines[i + 1:i + 6] == [
+        "- 켜진 곳: 이 프로젝트 · local 범위 · 판 %s · in-place · 이 프로젝트에 닿음" % rv,
+        "- 켜진 곳: ~/other · local 범위 · 판 %s · in-place · 이 프로젝트에 안 닿음" % rv,
+        "- 켜진 곳: .../zz/p3 · local 범위 · 판 %s · in-place · 이 프로젝트에 안 닿음" % rv,
+        ALERT,
+        "- Codex의 AGENTS.md에 넣은 규칙 한 장: 없음(~/.codex/AGENTS.md)"]
+    assert "바깥 폴더" not in "\n".join(lines)
+
+
+def test_places_unshowable_gone_user(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "local", project=tmp_path / "zz" / "한글", version="0.1.0")
+    add_devkit(w, "local", project=tmp_path / "gone", version="0.1.0", make_project=False)
+    add_devkit(w, "user", version="0.1.0")
+    lines = doctor.diag_text(dd(doctor, w, repo)).splitlines()
+    assert HEAD_FMT % 3 in lines
+    assert "- 켜진 곳: 자리를 보일 수 없음 · local 범위 · 판 0.1.0 · in-place · 이 프로젝트에 안 닿음" in lines
+    assert any(l.startswith("- 켜진 곳: .../") and l.endswith(" · 폴더가 없어짐") for l in lines)
+    assert "- 켜진 곳: 이 PC 전체 · user 범위 · 판 0.1.0 · in-place · 이 프로젝트에 닿음" in lines
+    assert ALERT in lines
+
+
+def test_places_none(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    lines = doctor.diag_text(dd(doctor, w, repo)).splitlines()
+    assert "- devkit이 켜진 곳: 없음(깔린 기록이 없음)" in lines
+    assert any(l.startswith("- Codex의 AGENTS.md에 넣은 규칙 한 장: ") for l in lines)
+    assert not any(l.startswith("- 깔린 기록:") for l in lines)
+
+
+def test_places_reach_stops_at_own_git(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    top = tmp_path / "top"; _fake_head(top)
+    add_devkit(w, "local", project=top, version="0.1.0")
+    w["proj"] = top / "sub"; w["proj"].mkdir()
+    line = next(l for l in doctor.diag_text(dd(doctor, w, repo)).splitlines() if l.startswith("- 켜진 곳: "))
+    assert line.endswith("/top · local 범위 · 판 0.1.0 · in-place · 이 프로젝트에 닿음") and line.startswith("- 켜진 곳: .../")
+    w["proj"] = top / "own"; _fake_head(w["proj"])
+    line = next(l for l in doctor.diag_text(dd(doctor, w, repo)).splitlines() if l.startswith("- 켜진 곳: "))
+    assert line.endswith("이 프로젝트에 안 닿음")
+
+
+def test_codex_line_states(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    rules = (repo / "kit" / "rules.md").read_bytes()
+    a = w["home"] / ".codex" / "AGENTS.md"; a.parent.mkdir(parents=True)
+
+    def line(env=None):
+        return next(l for l in doctor.diag_text(dd(doctor, w, repo, env=env or w["env"])).splitlines() if l.startswith("- Codex"))
+    a.write_bytes(b"mine\n" + doctor.NOTE_BEGIN.encode() + b"\n" + rules + doctor.NOTE_END.encode() + b"\n")
+    assert line() == "- Codex의 AGENTS.md에 넣은 규칙 한 장: 있음(~/.codex/AGENTS.md)"
+    a.write_bytes(doctor.NOTE_BEGIN.encode() + b"\nx\n" + doctor.NOTE_END.encode() + b"\n")
+    assert line() == "- Codex의 AGENTS.md에 넣은 규칙 한 장: 손댄 흔적(~/.codex/AGENTS.md)"
+    a.unlink(); a.mkdir()
+    assert line() == "- Codex의 AGENTS.md에 넣은 규칙 한 장: 읽지 못함(~/.codex/AGENTS.md)"
+    cx = tmp_path / "cx"; cx.mkdir()
+    assert line(dict(w["env"], CODEX_HOME=str(cx))) == "- Codex의 AGENTS.md에 넣은 규칙 한 장: 없음(%s/AGENTS.md)" % cx
+
+
+def test_codex_block_parity(doctor):
+    spec = importlib.util.spec_from_file_location("install_for_parity", str(KIT / "install.py"))
+    inst_mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(inst_mod)
+    assert (inst_mod.NOTE_BEGIN, inst_mod.NOTE_END) == (doctor.NOTE_BEGIN, doctor.NOTE_END)
+    body = (KIT / "rules.md").read_bytes().splitlines()
+    b, e = doctor.NOTE_BEGIN.encode(), doctor.NOTE_END.encode()
+    good = b + b"\n" + b"\n".join(body) + b"\n" + e + b"\n"
+    cases = [b"", b"mine\n", good, good.replace(b"\n", b"\r\n"), b + b"\n", e + b"\n" + b + b"\n",
+             b + b"\nx\n" + e + b"\n", good + good]
+    for data in cases:
+        assert doctor._codex_block_state(data, body) == inst_mod._find_block(data, body)[0], data[:40]
+
+
+def test_place_texts_elsewhere(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    add_devkit(w, "project", project=w["proj"], version=repo_version(repo))
+    assert "devkit이 project 범위 기록으로 있음(이 프로젝트) — 알림만, 명령은 권하지 않음" in dd(doctor, w, repo)["self"]["notices"]
+    p3 = tmp_path / "바깥 폴더" / "zz" / "p3"
+    rc, text = doctor.self_after(w["cfg"], "local", p3, w["home"], None)
+    assert rc == 1 and "(그 프로젝트 폴더 .../zz/p3 에서 돌립니다)" in text.splitlines()

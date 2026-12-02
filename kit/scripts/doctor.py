@@ -293,6 +293,48 @@ def _shown(p, home):
     return _conduct().show_path(Path(p), None if home is None else Path(home))
 
 
+def _codex_block_state(data, body):
+    """Codex AGENTS.md 바이트에서 규칙 한 장 덩이를 본다 — `install._find_block`과 같은 판정(첫 값만).
+    돌려주는 값: none 표시가 없음 · ok 표시 사이가 body 그대로 · broken 손댄 흔적. doctor는 install을 들여올 수 없어 같은 판정을 두고, 같음은 시험이 붙든다."""
+    lines = data.splitlines(keepends=True)
+    begins = [i for i, line in enumerate(lines) if line.rstrip(b"\r\n") == NOTE_BEGIN.encode("ascii")]
+    ends = [i for i, line in enumerate(lines) if line.rstrip(b"\r\n") == NOTE_END.encode("ascii")]
+    if not begins and not ends:
+        return "none"
+    if len(begins) == 1 and len(ends) == 1 and ends[0] > begins[0]:
+        inside = [line.rstrip(b"\r\n") for line in lines[begins[0] + 1:ends[0]]]
+        if inside == list(body):
+            return "ok"
+    return "broken"
+
+
+def _codex_line(kit, home, env):
+    """`install.py --codex-note`가 넣은 규칙 한 장을 읽기만 한다. {"state": 있음|없음|손댄 흔적|읽지 못함, "shown": 자리 글 또는 None}.
+    Codex 폴더는 env(없으면 os.environ)의 CODEX_HOME이 비지 않으면 그것, 아니면 홈의 .codex다."""
+    value = (env if env is not None else os.environ).get("CODEX_HOME")
+    if value:
+        base = Path(value)
+    elif home is not None:
+        base = Path(home) / ".codex"
+    else:
+        return {"state": "읽지 못함", "shown": None}
+    agents = base / "AGENTS.md"
+    shown = _shown(agents, home)
+    try:
+        body = (Path(kit) / "rules.md").read_bytes().splitlines()
+    except OSError:
+        return {"state": "읽지 못함", "shown": shown}
+    try:
+        with _conduct().open_regular(agents) as f:
+            data = f.read()
+    except FileNotFoundError:
+        return {"state": "없음", "shown": shown}
+    except OSError:
+        return {"state": "읽지 못함", "shown": shown}
+    state = _codex_block_state(data, body)
+    return {"state": {"none": "없음", "ok": "있음", "broken": "손댄 흔적"}[state], "shown": shown}
+
+
 def _user_overlaps(records):
     """user 기록과 함께, 이 프로젝트에 닿는(없어지지 않은) local·project 기록이 있는가 — 그때만 훅이 두 번 돈다."""
     return any(r["scope"] in ("local", "project") and r["reaches"] and not r["gone"] for r in records)
@@ -324,13 +366,23 @@ def self_state(cfg, project, here, home=None, env=None):
             pp = rec.get("projectPath")
             gone = False
             shown = None
+            here_rec = False
+            place = "이 PC 전체"
             if scope != "user":
                 gone = not (isinstance(pp, str) and os.path.isabs(pp) and os.path.isdir(pp))
                 if isinstance(pp, str) and os.path.isabs(pp):
                     shown = _shown(pp, home)
+                    try:
+                        here_rec = os.path.realpath(pp) == os.path.realpath(str(project))
+                    except (OSError, ValueError):
+                        here_rec = False
+                    place = "이 프로젝트" if here_rec else (c.short_path(Path(pp), home) or c.tail_path(Path(pp)) or "자리를 보일 수 없음")
+                else:
+                    place = "자리를 보일 수 없음"
             ver = rec.get("version")
             records.append({"scope": scope, "project": shown, "version": ver if isinstance(ver, str) else "", "where": where,
-                            "reaches": c.reaches(rec, project), "gone": gone})
+                            "reaches": c.reaches(rec, project), "gone": gone,
+                            "here": here_rec, "place": place, "cut": place.startswith(".../") or place == "자리를 보일 수 없음"})
     for r in records:
         if r["scope"] == "user":
             if _user_overlaps(records):
@@ -338,12 +390,13 @@ def self_state(cfg, project, here, home=None, env=None):
             else:
                 notices.append("devkit이 PC 전체(user 범위)로 켜져 있음 — 알림만")
         elif r["scope"] == "project":
-            notices.append("devkit이 project 범위 기록으로 있음(%s) — 알림만, 명령은 권하지 않음" % (r["project"] or "자리를 보일 수 없음"))
+            notices.append("devkit이 project 범위 기록으로 있음(%s) — 알림만, 명령은 권하지 않음" % r["place"])
         if r["gone"]:
             notices.append("devkit 기록(%s 범위)의 프로젝트 폴더가 없어짐 — 알림만" % r["scope"])
     return {"market": market, "repo": str(repo) if repo is not None else None, "kit": str(kit),
             "market_shown": None if market is None else _shown(market, home),
-            "records": records, "notices": notices, "repo_version": _plugin_version(kit), "running": running}
+            "records": records, "notices": notices, "repo_version": _plugin_version(kit), "running": running,
+            "codex": _codex_line(kit, home, env), "cfg_shown": None if cfg is None else _shown(cfg, home)}
 
 
 def git_state(repo, fetch, env=None):
@@ -527,7 +580,7 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
             todo.append({"ask": True, "what": "devkit이 PC 전체(user 범위)로 켜져 있음 — 훅이 두 번 돌 수 있어 범위를 좁힌다",
                          "cmd": "claude plugin uninstall devkit@devkit --scope user"})
         elif r["scope"] == "local" and not r["gone"] and repo_ver != "" and r["version"] != repo_ver:
-            todo.append({"ask": True, "what": "그 프로젝트 폴더에서(%s) devkit %s → %s 로 올린다" % (r["project"] or "자리를 보일 수 없음", r["version"] or "?", repo_ver),
+            todo.append({"ask": True, "what": "그 프로젝트 폴더에서(%s) devkit %s → %s 로 올린다" % (r["place"], r["version"] or "?", repo_ver),
                          "cmd": "claude plugin update devkit@devkit --scope local"})
     if git["git"] == "ok" and isinstance(git["behind"], int) and git["behind"] > 0:
         todo.append({"ask": False, "what": "devkit 저장소가 원격보다 %d 커밋 뒤처짐 — 받는다" % git["behind"], "cmd": "doctor.py pull"})
@@ -603,10 +656,19 @@ def diag_text(data):
     else:
         out.append("- git: 가지 %s · 따라가는 곳 %s · 뒤 %s · 앞 %s · %s" % (
             g["branch"], g["upstream"], g["behind"], g["ahead"], {True: "깨끗함", False: "고친 파일 있음", None: "?"}[g["clean"]]))
-    for r in me["records"]:
-        out.append("- 깔린 기록: %s 범위 · 판 %s · %s · %s%s" % (
-            r["scope"], r["version"] or "?", r["where"], "이 프로젝트에 닿음" if r["reaches"] else "이 프로젝트에 안 닿음",
-            "" if r["scope"] == "user" else " · 프로젝트 " + (r["project"] or "자리를 보일 수 없음")))
+    recs = me["records"]
+    if recs:
+        out.append("- devkit이 켜진 곳: %d곳(깔린 기록 기준 · 설정에서 꺼 둔 곳 · 폴더가 없어진 곳도 센다)" % len(recs))
+    else:
+        out.append("- devkit이 켜진 곳: 없음(깔린 기록이 없음)")
+    for r in recs:
+        out.append("- 켜진 곳: %s · %s 범위 · 판 %s · %s · %s%s" % (
+            r["place"], r["scope"], r["version"] or "?", r["where"], "이 프로젝트에 닿음" if r["reaches"] else "이 프로젝트에 안 닿음",
+            " · 폴더가 없어짐" if r["gone"] else ""))
+    if any(r["cut"] for r in recs):
+        out.append("- (알림) 줄인 자리의 길 전체는 %s/plugins/installed_plugins.json 의 projectPath 칸에 있습니다" % (me["cfg_shown"] or "설정 폴더"))
+    cx = me["codex"]
+    out.append("- Codex의 AGENTS.md에 넣은 규칙 한 장: %s%s" % (cx["state"], "" if cx["shown"] is None else "(%s)" % cx["shown"]))
     for n in me["notices"]:
         out.append("- 알림: %s" % n)
     out.append("")
@@ -1193,7 +1255,7 @@ def self_after(cfg, scope, project, home, repo):
     lines = ["devkit이 빠졌습니다 — 비밀값 거르기와 끝내기 전 점검이 꺼져 있습니다",
              "python3 %s/kit/install.py --scope %s" % (shown or "<devkit 저장소>", scope)]
     if scope in ("local", "project"):
-        lines.append("(그 프로젝트 폴더 %s 에서 돌립니다)" % (_shown(project, home) or "자리를 보일 수 없음"))
+        lines.append("(그 프로젝트 폴더 %s 에서 돌립니다)" % (_shown(project, home) or c.tail_path(Path(project)) or "자리를 보일 수 없음"))
     return (1, "\n".join(lines))
 
 
