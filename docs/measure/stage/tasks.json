@@ -1,6 +1,6 @@
 {
-  "stage": "/home/ssmge/zzz-devkit-stage",
-  "work": "/home/ssmge/zzz-w",
+  "stage": "~/zzz-devkit-stage",
+  "work": "~/zzz-w",
   "kit": "/mnt/e/claude_dev/devkit/kit",
   "arms": {"p": "on", "q": "off"},
   "money": {"turn_cap": "2.50", "turn2_budget": "2.50", "zero_cap": "0.30", "alert": "12.00", "stop": "15.00", "margin": "0.50"},

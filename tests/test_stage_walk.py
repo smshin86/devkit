@@ -35,6 +35,20 @@ def sw():
     return load()
 
 
+def test_roots_expand_home_and_env_wins(sw, monkeypatch):
+    monkeypatch.setenv("HOME", "/home/devkit-test")
+    monkeypatch.delenv("STAGE_S", raising=False)
+    monkeypatch.delenv("STAGE_X", raising=False)
+    assert sw.stage_root({"stage": "~/zzz-devkit-stage"}) == "/home/devkit-test/zzz-devkit-stage"
+    assert sw.work_root({"work": "~/zzz-w"}) == "/home/devkit-test/zzz-w"
+    assert sw.stage_root({"stage": "/x/s"}) == "/x/s"
+    assert sw.work_root({"work": "/x/w"}) == "/x/w"
+    monkeypatch.setenv("STAGE_S", "/e/s")
+    monkeypatch.setenv("STAGE_X", "/e/x")
+    assert sw.stage_root({"stage": "~/zzz-devkit-stage"}) == "/e/s"
+    assert sw.work_root({"work": "~/zzz-w"}) == "/e/x"
+
+
 GIT_ENV = {"PATH": os.environ.get("PATH", ""), "HOME": "/nonexistent-stage-test", "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C.UTF-8"}
 

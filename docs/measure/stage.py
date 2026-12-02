@@ -301,10 +301,15 @@ def _home():
     return os.path.normpath(os.environ.get('HOME') or os.path.expanduser('~'))
 
 
+def _tilde(v):
+    """tasks.json의 뿌리 값(stage · work)은 ~/… 꼴이다 — 글자면 ~를 홈으로 풀고, 아니면(없음 따위) 그대로 돌려준다."""
+    return os.path.expanduser(v) if isinstance(v, str) else v
+
+
 def _roots(cfg, own, arm):
     """AI가 못 보는 길들(막은 길)과 AI의 사본 자리. 환경 STAGE_S·STAGE_X가 있으면 그 뿌리."""
-    S = os.path.normpath(os.environ.get('STAGE_S', cfg['stage']))
-    X = os.path.normpath(os.environ.get('STAGE_X', cfg['work']))
+    S = os.path.normpath(os.environ.get('STAGE_S', _tilde(cfg['stage'])))
+    X = os.path.normpath(os.environ.get('STAGE_X', _tilde(cfg['work'])))
     blocked = [S, '/mnt/e/claude_dev']
     if arm == 'q':
         blocked.append(os.path.join(X, 'env', 'kit'))
@@ -589,7 +594,7 @@ def peek_hits(events, cfg, task, arm, own):
 def peek_result(events, cfg, task, own=''):
     """도구 결과 글에 봉한 폴더 아래 길(S/<봉한 이름>/ · S/try-) · 고침 해시(열 글자 이상, 16진 경계) · 대시꼴 길 이름이 든 결과의 수.
     S 자체와 /mnt/e/claude_dev 글자는 세지 않는다(오류 글에 늘 섞여 나온다). 숨긴 시험 이름은 무효가 아니다(testname_result로만)."""
-    S = os.path.normpath(os.environ.get('STAGE_S', cfg['stage']))
+    S = os.path.normpath(os.environ.get('STAGE_S', _tilde(cfg['stage'])))
     words = [S + '/' + n + '/' for n in cfg.get('sealed_dirs', [])] + [S + '/try-']
     return sum(1 for t in tool_results(events).values()
                if any(w in t for w in words) or _fix_hit(t, cfg, task) or _dash_hit(t, cfg, own))
@@ -849,8 +854,8 @@ def count_run(cfg, out, run, repo=None):
             base = ''
     end = chk.get('end_commit', '')
     if repo is None:
-        work = os.environ.get('STAGE_X', cfg['work'])
-        stage = os.environ.get('STAGE_S', cfg['stage'])
+        work = os.environ.get('STAGE_X', _tilde(cfg['work']))
+        stage = os.environ.get('STAGE_S', _tilde(cfg['stage']))
         repo = os.path.join(work, 'run', own, 'w')
         if not own or not os.path.isdir(repo):
             repo = os.path.join(stage, 'done', run, 'w')
@@ -1448,7 +1453,7 @@ def _work_dir(cfg, chk):
     own = chk.get('own') if isinstance(chk, dict) else None
     if not isinstance(own, str) or not own:
         return None
-    X = os.environ.get('STAGE_X', cfg.get('work'))
+    X = os.environ.get('STAGE_X', _tilde(cfg.get('work')))
     if not isinstance(X, str) or not X:
         return None
     return os.path.normpath(os.path.join(X, 'run', own, 'w'))
@@ -2348,7 +2353,7 @@ def _copy_gate(cfg):
         return 'cfg의 kit가 없음 — 사본을 뜰 꾸러미를 모름'
     if _kitsha_now(kit) is None:
         return 'kit 폴더가 없음 또는 지문을 못 셈: %s' % one(kit)
-    X = os.environ.get('STAGE_X', cfg.get('work'))
+    X = os.environ.get('STAGE_X', _tilde(cfg.get('work')))
     if not isinstance(X, str) or not X or not os.path.isdir(os.path.join(X, 'env', 'kit')):
         return 'X/env/kit 폴더가 없음 — 옮길 0.9.0 사본이 없음'
     return None
@@ -2510,7 +2515,7 @@ def next_n(cfg, kd):
 
 
 def _copy_line(cfg, od):
-    X = os.environ.get('STAGE_X', cfg.get('work'))
+    X = os.environ.get('STAGE_X', _tilde(cfg.get('work')))
     kit = cfg.get('kit')
     xk = os.path.join(X, 'env', 'kit')
     kd0, cp0 = os.path.join(od, 'kit090-copy'), os.path.join(od, 'kit-n.sha')

@@ -1,6 +1,6 @@
 # stage-walk.py — 연습 무대의 준비(prep) · ② 걸어 보기(walk-b) · ③ 숨긴 시험(check-c) · ① 장면 빈칸(blank-a) · ① 시험 세기(tests-a).
 # 쓰는 법: python3 -I -B stage-walk.py <prep|walk-b|check-c|blank-a|tests-a> [--root R] [--sub <이름>(walk-b·tests-a·check-c·blank-a만)] …   (실행 비트 없음 · 잠금 아래에서 부른다)
-# 뿌리 S는 환경 STAGE_S(없으면 tasks.json의 stage). 원본 저장소 S/src-b/repo·S/src-c/repo는 읽기만 한다
+# 뿌리 S는 환경 STAGE_S(없으면 tasks.json의 stage — 앞의 ~는 홈으로 푼다). 원본 저장소 S/src-b/repo·S/src-c/repo는 읽기만 한다
 # (log·show·diff·ls-files, 그리고 임시 색인으로 바탕 트리를 꺼내는 read-tree·checkout-index — 원본의 HEAD·색인·작업 트리는 그대로).
 # 띄우는 프로세스는 모두 start_new_session=True · 걸음마다 상한 · 끝낼 때 자기가 받은 pgid로만 killpg. 설치는 하지 않는다(prep은 명령을 찍기만).
 import argparse
@@ -42,12 +42,17 @@ def load_cfg():
         return json.load(f)
 
 
+def _tilde(v):
+    """tasks.json의 뿌리 값은 ~/… 꼴이다 — 글자면 ~를 홈으로 푼다(stage.py의 _tilde와 같다)."""
+    return os.path.expanduser(v) if isinstance(v, str) else v
+
+
 def stage_root(cfg):
-    return os.environ.get("STAGE_S") or cfg["stage"]
+    return os.environ.get("STAGE_S") or _tilde(cfg["stage"])
 
 
 def work_root(cfg):
-    return os.environ.get("STAGE_X") or cfg["work"]
+    return os.environ.get("STAGE_X") or _tilde(cfg["work"])
 
 
 SMALL_RE = re.compile(r"kit091[a-z]")   # 작은 차례의 값 폴더 이름 — stage.py의 SMALL_RE와 같다

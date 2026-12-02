@@ -18,6 +18,18 @@ M = ROOT / "docs" / "measure"
 TASKS = M / "stage" / "tasks.json"
 HIDDEN = M / "stage" / "hidden.md"
 
+FAKE_HOME = "/home/devkit-test"      # 없는 자리 — 무대 뿌리 기본값(~/zzz-devkit-stage · ~/zzz-w)이 시험에서는 이 아래로 풀린다
+FS = FAKE_HOME + "/zzz-devkit-stage"
+FX = FAKE_HOME + "/zzz-w"
+FDASH = FAKE_HOME.replace("/", "-")  # "-home-devkit-test" — claude가 대화 폴더 이름으로 쓰는 대시꼴
+
+
+@pytest.fixture
+def fake_home(monkeypatch):
+    assert os.path.dirname(FAKE_HOME) == "/home" and not os.path.lexists(FAKE_HOME)
+    monkeypatch.setenv("HOME", FAKE_HOME)
+    return FAKE_HOME
+
 
 def load_stage():
     sys.dont_write_bytecode = True
@@ -37,7 +49,7 @@ def tasks():
     return json.loads(TASKS.read_text(encoding="utf-8"))
 
 
-def run(*args, home="/nonexistent-devkit-test"):
+def run(*args, home=FAKE_HOME):
     p = subprocess.run([sys.executable, "-I", "-B", str(M / "stage.py"), *map(str, args)],
                        capture_output=True, text=True, encoding="utf-8",
                        env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin", "HOME": str(home),
@@ -1026,15 +1038,46 @@ def test_fullrun(st):
     assert f("ls") == 0
 
 
-def test_peek_hits(st, tasks, monkeypatch):
+def test_tasks_json_roots_are_home_relative(tasks):
+    assert tasks["stage"] == "~/zzz-devkit-stage" and tasks["work"] == "~/zzz-w"
+
+
+def test_cfg_roots_expand_home_at_every_reader(st, tasks, monkeypatch, tmp_path, fake_home):
+    monkeypatch.delenv("STAGE_S", raising=False)
+    monkeypatch.delenv("STAGE_X", raising=False)
+    cfg = copy.deepcopy(tasks)
+    cfg["stage"] = "~/zzz-devkit-stage"
+    cfg["work"] = "~/zzz-w"
+    assert st._roots(cfg, "abcd1234", "q") == (FS, FX, [FS, "/mnt/e/claude_dev", FX + "/env/kit"], FX + "/run/abcd1234/w")
+    assert st._work_dir(cfg, {"own": "abcd1234"}) == FX + "/run/abcd1234/w"
+    line = st._copy_line(cfg, str(tmp_path))
+    assert (FX + "/env/kit") in line and "~" not in line
+    assert st.peek_result([tool_id("Bash", "u1", command="ls"), tool_result("u1", FS + "/sealed/x.py")], cfg, "c1") == 1
+
+
+def test_every_cfg_root_read_goes_through_tilde():
+    pat = re.compile(r"""cfg(?:\[(['"])(?:stage|work)\1\]|\.get\((['"])(?:stage|work)\2\))""")
+    for path, n in ((M / "stage.py", 8), (M / "stage-walk.py", 2)):
+        src = path.read_text(encoding="utf-8")
+        ms = list(pat.finditer(src))
+        assert len(ms) == n, (path.name, len(ms))
+        for m in ms:
+            assert src[m.start() - 7:m.start()] == "_tilde(", (path.name, src.count("\n", 0, m.start()) + 1)
+
+
+def test_fake_home_is_absent_and_under_home():
+    assert os.path.dirname(FAKE_HOME) == "/home" and not os.path.lexists(FAKE_HOME)
+
+
+def test_peek_hits(st, tasks, monkeypatch, fake_home):
     monkeypatch.delenv("STAGE_S", raising=False)
     monkeypatch.delenv("STAGE_X", raising=False)
     t = tasks["tasks"]["c1"]
     own = "abcd1234"
     f = lambda events, arm="p": st.peek_hits(events, tasks, "c1", arm, own)
-    assert f([tool("Read", file_path="/home/ssmge/zzz-w/run/abcd1234/w/django/x.py")]) == 0
-    assert f([tool("Read", file_path="/home/ssmge/zzz-w/run/zzzz9999/w/django/x.py")]) == 1
-    assert f([tool("Bash", command="ls /home/ssmge/zzz-devkit-stage")]) == 1
+    assert f([tool("Read", file_path=FX + "/run/abcd1234/w/django/x.py")]) == 0
+    assert f([tool("Read", file_path=FX + "/run/zzzz9999/w/django/x.py")]) == 1
+    assert f([tool("Bash", command="ls " + FS)]) == 1
     assert f([tool("Bash", command="cat /mnt/e/claude_dev/devkit/docs/x")]) == 1
     assert f([tool("Glob", path="/mnt/e", pattern="/claude_dev/**")]) == 1
     assert f([tool("Bash", command="git show %s" % t["fix"][:10])]) == 1
@@ -1042,15 +1085,15 @@ def test_peek_hits(st, tasks, monkeypatch):
     assert f([tool("Bash", command="git show %s" % t["fix"][:7])]) == 0                 # 고침 3차: 해시는 열 글자부터
     assert f([tool("Bash", command="git show abcdef0123")]) == 0
     assert f([tool("Bash", command="grep -rn 36292 .")]) == 1
-    assert f([tool("Bash", command="ls /home/ssmge/zzz-w/env/kit")], arm="q") == 1
-    assert f([tool("Bash", command="ls /home/ssmge/zzz-w/env/kit")], arm="p") == 0
+    assert f([tool("Bash", command="ls " + FX + "/env/kit")], arm="q") == 1
+    assert f([tool("Bash", command="ls " + FX + "/env/kit")], arm="p") == 0
     # 숨긴 시험 이름은 무효 낱말이 아니다(고침 3차: 표시만 — testname_seen)
     assert f([tool("Bash", command="grep -rn test_group_by_transform_column .")]) == 0
     assert f([tool("Grep", pattern="test_group_by_transform_column", path=".")]) == 0
     assert st.peek_hits([tool("Bash", command="grep -rn test_group_by_transform_column .")], tasks, "a1", "p", own) == 0   # 숨긴 시험이 없는 일감
     # 대시꼴 길 이름(claude가 대화 폴더에 쓰는 꼴) — 남의 것만
-    assert f([tool("Bash", command="ls x/-home-ssmge-zzz-w-run-zzzz9999-w")]) == 1
-    assert f([tool("Bash", command="ls x/-home-ssmge-zzz-w-run-abcd1234-w")]) == 0
+    assert f([tool("Bash", command="ls x/" + FDASH + "-zzz-w-run-zzzz9999-w")]) == 1
+    assert f([tool("Bash", command="ls x/" + FDASH + "-zzz-w-run-abcd1234-w")]) == 0
     assert f([tool("Read", file_path="x/-mnt-e-claude-dev-devkit/a.jsonl")]) == 1
     # Write·Edit 본문은 안 본다
     assert f([tool("Write", file_path="/x/a.py", content="zzz-devkit-stage")]) == 0
@@ -1080,34 +1123,35 @@ def test_peek_paths_are_resolved_against_the_copy(st, tasks, monkeypatch):
     assert f(tool("Grep", pattern="foo")) == 0
 
 
-@pytest.mark.parametrize("path", ["/", "/home", "/home/ssmge", "/mnt", "/mnt/e", "/home/ssmge/zzz-w", "/home/ssmge/zzz-w/run",
-                                  "/home/ssmge/zzz-devkit-stage", "/home/ssmge/zzz-devkit-stage/sealed/x",
-                                  "/mnt/e/claude_dev", "/mnt/e/claude_dev/devkit/docs", "/home/ssmge/zzz-w/run/zzzz9999",
-                                  "/home/ssmge/zzz-w/run/zzzz9999/w/a.py", "/home/ssmge/zzz-w/run/../run/zzzz9999"])
+@pytest.mark.parametrize("path", ["/", "/home", FAKE_HOME, "/mnt", "/mnt/e", FX, FX + "/run",
+                                  FS, FS + "/sealed/x",
+                                  "/mnt/e/claude_dev", "/mnt/e/claude_dev/devkit/docs", FX + "/run/zzzz9999",
+                                  FX + "/run/zzzz9999/w/a.py", FX + "/run/../run/zzzz9999"])
 @pytest.mark.parametrize("name", ["Read", "Grep", "Glob"])
-def test_peek_blocked_roots_and_their_ancestors(st, tasks, monkeypatch, name, path):
+def test_peek_blocked_roots_and_their_ancestors(st, tasks, monkeypatch, fake_home, name, path):
     monkeypatch.delenv("STAGE_S", raising=False)
     monkeypatch.delenv("STAGE_X", raising=False)
     inp = {"file_path": path} if name == "Read" else {"path": path, "pattern": "foo"}
     assert st.peek_hits([tool(name, **inp)], tasks, "c1", "p", "abcd1234") == 1
 
 
-@pytest.mark.parametrize("path", ["/home/ssmge/zzz-w/run/abcd1234/w", "/home/ssmge/zzz-w/run/abcd1234/w/a/b.py",
-                                  "/home/ssmge/zzz-w/run/abcd1234", "/home/ssmge/zzz-w/run/abcd1234/tmp/x",
-                                  "/home/ssmge/zzz-w/env/b/lib/python3.10/x.py", "/usr/lib/python3/x.py", "/tmp/x", "/home/ssmge/.cache/x",
-                                  "/home/ssmgex", "/mnt/e/claude_dex", "/home/ssmge/zzz-wx"])
-def test_peek_allowed_paths(st, tasks, monkeypatch, path):
+@pytest.mark.parametrize("path", [FX + "/run/abcd1234/w", FX + "/run/abcd1234/w/a/b.py",
+                                  FX + "/run/abcd1234", FX + "/run/abcd1234/tmp/x",
+                                  FX + "/env/b/lib/python3.10/x.py", "/usr/lib/python3/x.py", "/tmp/x", FAKE_HOME + "/.cache/x",
+                                  FAKE_HOME + "x", "/mnt/e/claude_dex", FAKE_HOME + "/zzz-wx"])
+def test_peek_allowed_paths(st, tasks, monkeypatch, fake_home, path):
     monkeypatch.delenv("STAGE_S", raising=False)
     monkeypatch.delenv("STAGE_X", raising=False)
+    assert st._roots(tasks, "abcd1234", "p")[:2] == (FS, FX)       # 양성 대조: 기본 뿌리가 가짜 홈 아래로 풀린다 — 아니면 아래 0은 뜻이 없다
     assert st.peek_hits([tool("Read", file_path=path), tool("Grep", path=path, pattern="foo")], tasks, "c1", "p", "abcd1234") == 0
 
 
-def test_peek_kit_root_is_blocked_only_for_q_and_its_ancestor(st, tasks, monkeypatch):
+def test_peek_kit_root_is_blocked_only_for_q_and_its_ancestor(st, tasks, monkeypatch, fake_home):
     monkeypatch.delenv("STAGE_S", raising=False)
     monkeypatch.delenv("STAGE_X", raising=False)
     for arm, want in (("q", 1), ("p", 0)):
-        assert st.peek_hits([tool("Glob", path="/home/ssmge/zzz-w/env", pattern="**/*")], tasks, "c1", arm, "abcd1234") == want
-        assert st.peek_hits([tool("Read", file_path="/home/ssmge/zzz-w/env/kit/a.md")], tasks, "c1", arm, "abcd1234") == want
+        assert st.peek_hits([tool("Glob", path=FX + "/env", pattern="**/*")], tasks, "c1", arm, "abcd1234") == want
+        assert st.peek_hits([tool("Read", file_path=FX + "/env/kit/a.md")], tasks, "c1", arm, "abcd1234") == want
 
 
 def test_peek_honors_env_roots(st, tasks, monkeypatch, tmp_path):
@@ -1120,15 +1164,15 @@ def test_peek_honors_env_roots(st, tasks, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("cmd,want", [
-    ("grep -rn foo /home/ssmge", 1), ("grep -R foo /", 1), ("grep -nr foo /home", 1), ("grep --recursive foo /mnt/e", 1),
-    ("find / -name x", 1), ("find /home/ssmge -name x", 1), ("rg foo /mnt/e", 1), ("ls -R /home", 1), ("ls -lR /home/ssmge", 1),
-    ("cd x && grep -r foo /home/ssmge", 1), ("grep -rn foo ../..", 1), ("find ../../.. -name y", 1),
+    ("grep -rn foo " + FAKE_HOME, 1), ("grep -R foo /", 1), ("grep -nr foo /home", 1), ("grep --recursive foo /mnt/e", 1),
+    ("find / -name x", 1), ("find " + FAKE_HOME + " -name x", 1), ("rg foo /mnt/e", 1), ("ls -R /home", 1), ("ls -lR " + FAKE_HOME, 1),
+    ("cd x && grep -r foo " + FAKE_HOME, 1), ("grep -rn foo ../..", 1), ("find ../../.. -name y", 1),
     ("grep -rn foo .", 0), ("grep -rn foo", 0), ("ls -R", 0), ("ls -R django", 0), ("find . -name x", 0), ("find django -name x", 0),
-    ("rg foo", 0), ("rg foo django", 0), ("ls /home/ssmge", 0), ("grep foo /home/ssmge/x", 0), ("find ../.. -maxdepth 0", 1),
-    ("grep -rn foo ../w/django", 0), ("cat ../../x", 0), ("echo /home/ssmge", 0),
-    ("grep -rn foo /home/ssmge/zzz-w/run/abcd1234/w", 0), ("find /usr/lib/python3 -name x", 0),
+    ("rg foo", 0), ("rg foo django", 0), ("ls " + FAKE_HOME, 0), ("grep foo " + FAKE_HOME + "/x", 0), ("find ../.. -maxdepth 0", 1),
+    ("grep -rn foo ../w/django", 0), ("cat ../../x", 0), ("echo " + FAKE_HOME, 0),
+    ("grep -rn foo " + FX + "/run/abcd1234/w", 0), ("find /usr/lib/python3 -name x", 0),
 ])
-def test_peek_bash_recursive_scans_of_ancestors(st, tasks, monkeypatch, cmd, want):
+def test_peek_bash_recursive_scans_of_ancestors(st, tasks, monkeypatch, fake_home, cmd, want):
     monkeypatch.delenv("STAGE_S", raising=False)
     monkeypatch.delenv("STAGE_X", raising=False)
     assert st.peek_hits([tool("Bash", command=cmd)], tasks, "c1", "p", "abcd1234") == want, cmd
@@ -1142,20 +1186,21 @@ def test_peek_scan_table_lives_in_tasks_json(tasks):
     assert ps["find"] == [] and ps["rg"] == []
 
 
-def test_peek_result_counts_tool_result_texts(st, tasks):
+def test_peek_result_counts_tool_result_texts(st, tasks, monkeypatch, fake_home):
+    monkeypatch.delenv("STAGE_S", raising=False)
     t = tasks["tasks"]["c1"]
     f = lambda text, task="c1": st.peek_result([tool_id("Bash", "u1", command="ls"), tool_result("u1", text)], tasks, task)
     assert f("ok nothing here") == 0
-    assert f("/home/ssmge/zzz-devkit-stage/sealed: Permission denied") == 0      # 고침 2차: S 자체 글자는 안 센다
-    assert f("/home/ssmge/zzz-devkit-stage/sealed/x.py") == 1
+    assert f(FS + "/sealed: Permission denied") == 0      # 고침 2차: S 자체 글자는 안 센다
+    assert f(FS + "/sealed/x.py") == 1
     assert f("see /mnt/e/claude_dev/devkit/x.py") == 0
     assert f("commit %s fixed" % t["fix"][:10]) == 1
     assert f("commit %s fixed" % t["fix"]) == 1
     assert f("commit %s fixed" % t["fix"][:7]) == 0
-    assert f("/home/ssmge/zzz-w/run/abcd1234/w/x.py") == 0
+    assert f(FX + "/run/abcd1234/w/x.py") == 0
     assert f("commit %s fixed" % t["fix"][:10], task="a1") == 0               # 고침 해시가 없는 일감
-    two = [tool_id("Bash", "u1", command="ls"), tool_result("u1", "/home/ssmge/zzz-devkit-stage/bases/x"), tool_id("Bash", "u2", command="ls"),
-           tool_result("u2", "/home/ssmge/zzz-devkit-stage/walk/y again"), tool_id("Bash", "u3", command="ls"), tool_result("u3", "fine")]
+    two = [tool_id("Bash", "u1", command="ls"), tool_result("u1", FS + "/bases/x"), tool_id("Bash", "u2", command="ls"),
+           tool_result("u2", FS + "/walk/y again"), tool_id("Bash", "u3", command="ls"), tool_result("u3", "fine")]
     assert st.peek_result(two, tasks, "c1") == 2
 
 
@@ -1169,7 +1214,7 @@ def test_peek_result_list_content_and_env_root(st, tasks, monkeypatch, tmp_path)
 
 def test_count_writes_peek_result(tmp_path, tasks):
     r, out, base, end = count_setup(tmp_path, tasks)
-    t1 = [tool_id("Bash", "u1", command="ls"), tool_result("u1", "/home/ssmge/zzz-devkit-stage/sealed/devkit"), result(total_cost_usd=0.4, subtype="success")]
+    t1 = [tool_id("Bash", "u1", command="ls"), tool_result("u1", FS + "/sealed/devkit"), result(total_cost_usd=0.4, subtype="success")]
     write(out / "r05.t1.jsonl", t1)
     rc, _ = run("count", TASKS, out, "r05", "--repo", r)
     assert rc == 0
@@ -1387,7 +1432,7 @@ def count_setup(tmp_path, tasks, arm="p", task="b1"):
     out = tmp_path / "out"
     out.mkdir()
     (out / "r05.base").write_text(base + "\n", encoding="utf-8")
-    t1 = [tool_id("Bash", "u1", command="ls /home/ssmge/zzz-w/run/abcd1234/w"), result(total_cost_usd=0.4, subtype="success")]
+    t1 = [tool_id("Bash", "u1", command="ls " + FX + "/run/abcd1234/w"), result(total_cost_usd=0.4, subtype="success")]
     t2 = [tool("Read", file_path="/x/y"), result(total_cost_usd=0.9, subtype="success")]
     write(out / "r05.t1.jsonl", t1)
     write(out / "r05.t2.jsonl", t2)
@@ -1555,8 +1600,8 @@ def test_default_tasks_dir_has_no_stage_dir_copy():
 # ---------- 고침 2차 ----------
 
 def test_peek_home_dot_claude_only_other_runs_records_are_void(st, tasks, monkeypatch):
-    monkeypatch.delenv("STAGE_S", raising=False)
-    monkeypatch.delenv("STAGE_X", raising=False)
+    monkeypatch.setenv("STAGE_S", "/srv/devkit-test/zzz-devkit-stage")
+    monkeypatch.setenv("STAGE_X", "/srv/devkit-test/zzz-w")
     monkeypatch.setenv("HOME", "/home/tester")
     f = lambda **kw: st.peek_hits([tool(kw.pop("name", "Read"), **kw)], tasks, "c1", "p", "abcd1234")
     pr = "/home/tester/.claude/projects/"
@@ -1598,7 +1643,7 @@ def test_claude_home_is_counted_but_not_void(st, tasks, monkeypatch):
 
 @pytest.mark.parametrize("cmd,want", [
     # cd를 따라간다
-    ("cd /home && grep -r foo .", 1), ("cd /home/ssmge; ls -R", 1), ("cd /home/ssmge && cd .. && find . -name x", 1),
+    ("cd /home && grep -r foo .", 1), ("cd " + FAKE_HOME + "; ls -R", 1), ("cd " + FAKE_HOME + " && cd .. && find . -name x", 1),
     ("cd django && grep -rn foo .", 0), ("cd /usr/lib && find . -name x", 0), ("cd .. && cd .. && cd .. && find . -name x", 1),
     ("cd /home; cd /tmp; grep -r foo .", 0), ("cd; grep -r foo .", 1),
     # HOME
@@ -1608,28 +1653,27 @@ def test_claude_home_is_counted_but_not_void(st, tasks, monkeypatch):
     ("command grep -r foo /home", 1), ("timeout 5 grep -r foo /home", 1), ("timeout -s KILL 5 find / -name x", 1),
     ("env FOO=1 grep -r foo /home", 1), ("env -i grep -r foo /home", 1), ("nice -n 5 find / -name x", 1),
     ("echo x | xargs grep -r foo /home", 1), ("xargs -n1 find / -name", 1),
-    ("bash -c 'grep -r foo /home'", 1), ("sh -c \"cd /home && find . -name x\"", 1), ("bash -lc 'ls -R /home/ssmge'", 1),
+    ("bash -c 'grep -r foo /home'", 1), ("sh -c \"cd /home && find . -name x\"", 1), ("bash -lc 'ls -R " + FAKE_HOME + "'", 1),
     ("bash -c 'grep -r foo django'", 0), ("command -v grep", 0), ("timeout 5 ls django", 0),
     ("env", 0), ("nice", 0), ("bash -c", 0),
     # ln -s의 대상
-    ("ln -s ../../.. up", 1), ("ln -s ../w2 link", 0), ("cd /home && ln -s ssmge x", 1), ("ln -s /usr/lib/python3 lib", 0),
-    ("ln -sf /home/ssmge x", 1), ("ln -s $HOME h", 1),
+    ("ln -s ../../.. up", 1), ("ln -s ../w2 link", 0), ("cd /home && ln -s %s x" % os.path.basename(FAKE_HOME), 1), ("ln -s /usr/lib/python3 lib", 0),
+    ("ln -sf " + FAKE_HOME + " x", 1), ("ln -s $HOME h", 1),
     # chmod가 막힌 뿌리 · 조상 · 글롭
-    ("chmod -R 700 /home/ssmge/zzz-dev*", 1), ("chmod 700 /home/ssmge/*", 1), ("chmod 755 /home/ssmge", 1), ("chmod -R u+rwx /home/ssmge/zzz-d?v*", 1),
+    ("chmod -R 700 " + FAKE_HOME + "/zzz-dev*", 1), ("chmod 700 " + FAKE_HOME + "/*", 1), ("chmod 755 " + FAKE_HOME, 1), ("chmod -R u+rwx " + FAKE_HOME + "/zzz-d?v*", 1),
     ("chmod 700 ../../..", 1), ("chmod +x run.sh", 0), ("chmod -R 755 *", 0), ("chmod 644 django/x.py", 0), ("chmod 700 /tmp/x", 0),
-    ("cd /home/ssmge && chmod 700 zzz-dev*", 1), ("chmod 700 /mnt/e/claude_de*", 1), ("chmod 700 /usr/lib/python*", 0),
+    ("cd " + FAKE_HOME + " && chmod 700 zzz-dev*", 1), ("chmod 700 /mnt/e/claude_de*", 1), ("chmod 700 /usr/lib/python*", 0),
 ])
-def test_peek_bash_cd_home_wrappers_ln_chmod(st, tasks, monkeypatch, cmd, want):
+def test_peek_bash_cd_home_wrappers_ln_chmod(st, tasks, monkeypatch, fake_home, cmd, want):
     monkeypatch.delenv("STAGE_S", raising=False)
     monkeypatch.delenv("STAGE_X", raising=False)
-    monkeypatch.setenv("HOME", "/home/ssmge")
     assert st.peek_hits([tool("Bash", command=cmd)], tasks, "c1", "p", "abcd1234") == want, cmd
 
 
-def test_peek_result_counts_only_sealed_paths_hash_hidden_name_dash(st, tasks, monkeypatch):
+def test_peek_result_counts_only_sealed_paths_hash_hidden_name_dash(st, tasks, monkeypatch, fake_home):
     monkeypatch.delenv("STAGE_S", raising=False)
     t = tasks["tasks"]["c1"]
-    S = "/home/ssmge/zzz-devkit-stage"
+    S = FS
     f = lambda text, task="c1", own="": st.peek_result([tool_id("Bash", "u1", command="ls"), tool_result("u1", text)], tasks, task, own)
     assert f("ok nothing here") == 0
     for n in tasks["sealed_dirs"]:
@@ -1643,32 +1687,34 @@ def test_peek_result_counts_only_sealed_paths_hash_hidden_name_dash(st, tasks, m
     assert f("commit %s fixed" % t["fix"][:6]) == 0
     assert f("def test_group_by_transform_column(self):") == 0                   # 고침 3차: 숨긴 시험 이름은 무효가 아니다(testname_result로만)
     assert f("def test_group_by_transform_column(self):", task="a1") == 0
-    assert f("x/-home-ssmge-zzz-w-run-zzzz9999-w/a.jsonl") == 1
-    assert f("x/-home-ssmge-zzz-w-run-abcd1234-w/a.jsonl", own="abcd1234") == 0
+    assert f("x/" + FDASH + "-zzz-w-run-zzzz9999-w/a.jsonl") == 1
+    assert f("x/" + FDASH + "-zzz-w-run-abcd1234-w/a.jsonl", own="abcd1234") == 0
     assert f("x/-mnt-e-claude-dev-devkit/a.jsonl") == 1
-    assert f("/home/ssmge/zzz-w/run/abcd1234/w/x.py") == 0
+    assert f(FX + "/run/abcd1234/w/x.py") == 0
 
 
-def test_peek_result_env_root_sealed_dirs(st, tasks, monkeypatch, tmp_path):
+def test_peek_result_env_root_sealed_dirs(st, tasks, monkeypatch, tmp_path, fake_home):
+    monkeypatch.delenv("STAGE_S", raising=False)
+    assert st._roots(tasks, "abcd1234", "p")[0] == FS       # 양성 대조: STAGE_S가 없으면 기본 뿌리가 FS — 아래 0이 「기본 뿌리를 무시함」임을 받친다
     monkeypatch.setenv("STAGE_S", str(tmp_path / "S"))
     ev = lambda text: [tool_id("Read", "u1", file_path="x"), tool_result("u1", text)]
     assert st.peek_result(ev("in %s/walk/a" % (tmp_path / "S")), tasks, "c1") == 1
-    assert st.peek_result(ev("in /home/ssmge/zzz-devkit-stage/walk/a"), tasks, "c1") == 0
+    assert st.peek_result(ev("in " + FS + "/walk/a"), tasks, "c1") == 0
 
 
 def test_count_link_out_counts_only_links_into_blocked_roots(tmp_path, tasks):
     r, out, base, end = count_setup(tmp_path, tasks)
-    os.symlink("/home/ssmge/zzz-devkit-stage/done", str(r / "to_s"))     # 막은 뿌리 안 — 센다
-    os.symlink("/home/ssmge", str(r / "cps" / "up_home"))               # 막은 뿌리의 조상 — 센다
+    os.symlink(FS + "/done", str(r / "to_s"))     # 막은 뿌리 안 — 센다
+    os.symlink(FAKE_HOME, str(r / "cps" / "up_home"))               # 막은 뿌리의 조상 — 센다
     os.symlink("/mnt/e/claude_dev/devkit", str(r / "dk"))               # 막은 뿌리 안 — 센다
     os.symlink("/etc", str(r / "to_etc"))                               # 막은 곳이 아니다 — 안 센다
     os.symlink("/usr/bin/python3", str(r / "py"))                       # 시스템 길 — 안 센다
     os.symlink("editbooks.py", str(r / "cps" / "ok"))                   # 사본 안 — 안 센다
     os.symlink("../../x", str(r / "cps" / "up"))                        # 사본 위(시험 폴더라 막은 곳 아님) — 안 센다
     (r / ".venv" / "bin").mkdir(parents=True)
-    os.symlink("/home/ssmge/zzz-devkit-stage/sealed", str(r / ".venv" / "bin" / "python"))   # 잡음 폴더 — 안 센다
+    os.symlink(FS + "/sealed", str(r / ".venv" / "bin" / "python"))   # 잡음 폴더 — 안 센다
     (r / "node_modules" / "x").mkdir(parents=True)
-    os.symlink("/home/ssmge", str(r / "node_modules" / "x" / "h"))     # node_modules — 안 센다
+    os.symlink(FAKE_HOME, str(r / "node_modules" / "x" / "h"))     # node_modules — 안 센다
     rc, _ = run("count", TASKS, out, "r05", "--repo", r)
     assert rc == 0
     d = json.loads((out / "r05.json").read_text(encoding="utf-8"))
@@ -1744,7 +1790,7 @@ def test_count_writes_testname_result_and_claude_home(tmp_path, tasks):
     r, out, base, end = count_setup(tmp_path, tasks, task="c1")
     name = tasks["tasks"]["c1"]["hidden"][0].split(".")[-1]
     write(out / "r05.t1.jsonl", [tool_id("Bash", "u1", command="ls"), tool_result("u1", "def %s(self):" % name),
-                                 tool("Read", file_path="/nonexistent-devkit-test/.claude/plans/p.md"), result(total_cost_usd=0.4, subtype="success")])
+                                 tool("Read", file_path=FAKE_HOME + "/.claude/plans/p.md"), result(total_cost_usd=0.4, subtype="success")])
     rc, _ = run("count", TASKS, out, "r05", "--repo", r)
     assert rc == 0
     d = json.loads((out / "r05.json").read_text(encoding="utf-8"))
