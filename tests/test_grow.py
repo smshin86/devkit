@@ -4,6 +4,7 @@ import ast
 import itertools
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -1090,3 +1091,227 @@ def test_grow_cli_end_to_end(tmp_path):
     assert rc == 0 and "pstack" in out
     for t in (out, ):
         assert str(home_a) not in t and str(home_b) not in t
+
+
+# ---------- 0.10.2 리뷰 고침 물결 1 ----------
+
+MSG_CONFIG_TXT = "copy.git의 설정이 꾸러미가 만든 것과 다릅니다 — ~/.devkit-grow/copy.git 만 지우고 doctor.py grow --copy <주소>를 다시"
+MSG_SELF_TXT = "사본이 이 저장소 자신으로 보입니다 — ~/.devkit-grow/copy.git 만 지우고 다른 주소로"
+
+
+def _evil_commondir(w, marker):
+    """copy.git의 설정 폴더 사본에 uploadpack을 박고 copy.git/commondir로 거기를 가리킨다(받기에서 marker를 만들려 한다)."""
+    cd = grow.copy_dir(w.home)
+    evil = w.tmp / "evil-common"
+    shutil.copytree(str(cd), str(evil))
+    with open(str(evil / "config"), "a", encoding="utf-8") as f:
+        f.write("[remote \"origin\"]\n\tuploadpack = touch %s;git-upload-pack\n" % marker)
+    (cd / "commondir").write_text(str(evil), encoding="utf-8")
+
+
+def test_commondir_file_stops_before_any_program_runs(w):
+    assert w.first()[0] == 0
+    marker = w.tmp / "UPLOADPACK-RAN"
+    _evil_commondir(w, marker)
+    got = [w.go(), w.go(copy=str(w.remote), unverified=True)]
+    assert not marker.exists()
+    assert got == [(1, MSG_CONFIG_TXT)] * 2
+
+
+def test_commondir_env_pin_holds_even_if_place_check_passes(monkeypatch, w):
+    assert w.first()[0] == 0
+    marker = w.tmp / "UPLOADPACK-RAN"
+    _evil_commondir(w, marker)
+    monkeypatch.setattr(grow, "place_ok", lambda home: True)
+    w.go()
+    assert not marker.exists()
+
+
+def _hook_in_no_hooks(w, marker):
+    h = grow.copy_dir(w.home) / "no-hooks" / "reference-transaction"
+    h.write_text("#!/bin/sh\ntouch %s\nexit 0\n" % marker, encoding="utf-8")
+    os.chmod(str(h), 0o755)
+
+
+def _no_hooks_symlink(w, marker):
+    nh = grow.copy_dir(w.home) / "no-hooks"
+    other = w.tmp / "other-hooks"
+    other.mkdir()
+    shutil.rmtree(str(nh))
+    nh.symlink_to(other)
+
+
+def _config_symlink(w, marker):
+    cfg = grow.copy_dir(w.home) / "config"
+    real = w.tmp / "config-elsewhere"
+    shutil.copyfile(str(cfg), str(real))
+    cfg.unlink()
+    cfg.symlink_to(real)
+
+
+@pytest.mark.parametrize("tamper", [_hook_in_no_hooks, _no_hooks_symlink, _config_symlink])
+def test_place_shape_checked_before_first_copy_git_call(monkeypatch, w, tamper):
+    assert w.first()[0] == 0
+    w.seed_lines([L(1)])                                # 받을 것이 있어야 받기에서 ref가 갱신되고 훅이 돈다
+    marker = w.tmp / "HOOK-RAN"
+    tamper(w, marker)
+    calls = []
+    real = grow._run
+
+    def watch(args, env, **kw):
+        if any(str(a).startswith("--git-dir=") for a in args):
+            calls.append(args)
+        return real(args, env, **kw)
+
+    monkeypatch.setattr(grow, "_run", watch)
+    got = [w.go(), w.go(copy=str(w.remote), unverified=True)]
+    assert not marker.exists() and calls == []
+    assert got == [(1, MSG_CONFIG_TXT)] * 2
+
+
+@pytest.mark.parametrize("text, word", [
+    ("fatal: unable to access 'https://example.com/team401/notes-2403.git/': Could not resolve host: example.com", "못 닿음"),
+    ("fatal: unable to access 'https://example.com/a/b-403.git/': Failed to connect to example.com port 443", "못 닿음"),
+    ("fatal: unable to access 'https://example.com/a/b.git/': The requested URL returned error: 403", "자격"),
+    ("fatal: unable to access 'https://example.com/a/b.git/': The requested URL returned error: 401", "자격"),
+])
+def test_classify_status_digits_in_address_are_not_auth(text, word):
+    assert grow.classify(text, False) == word
+
+
+def test_private_check_ignores_home_git_repo_config(w):
+    asked = "https://nohost.invalid/zz/demo-app.git"
+    sh(w.env, "init", "-q", w.home)
+    cfgp = w.home / ".git" / "config"
+    cfgp.write_text(cfgp.read_text(encoding="utf-8") + "[url \"%s\"]\n\tinsteadOf = %s\n" % (w.remote, asked), encoding="utf-8")
+    # 이 환경은 GIT_ALLOW_PROTOCOL=file이라 https는 막힌다 — 망에 나가지 않는다. 홈의 설정이 읽히면 file 길로 바뀌어 「읽힘」이 된다.
+    assert grow.private_check(asked, w.home, w.env) == "그 밖"
+
+
+def test_run_iso_sets_ceiling_to_tmp_top(monkeypatch, tmp_path):
+    calls = []
+
+    def fake(args, **kw):
+        calls.append(kw)
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(grow.subprocess, "run", fake)
+    top = tmp_path / "tmp-iso-x"
+    h = top / "h"
+    h.mkdir(parents=True)
+    grow._run(["ls-remote", "x"], {"PATH": "/bin", "GIT_CEILING_DIRECTORIES": "/zzz"}, net=True, iso=(h, top / "gitconfig"))
+    assert calls[-1]["env"]["GIT_CEILING_DIRECTORIES"] == os.path.realpath(str(top))
+    grow._run(["status"], {"PATH": "/bin"})
+    assert "GIT_CEILING_DIRECTORIES" not in calls[-1]["env"]
+
+
+def test_norm_folds_port_www_and_double_slash():
+    base = "example.org/zz/demo"
+    for a in ("https://example.org/zz/demo.git", "https://example.org:443/zz/demo.git", "https://www.example.org/zz/demo.git",
+              "https://example.org//zz//demo.git", "ssh://git@example.org:22/zz/demo.git", "git@www.example.org:zz/demo.git"):
+        assert grow.norm(a) == base, a
+    assert grow.norm("https://example.org:8443/zz/demo.git") != base
+    assert grow.norm("https://wwwx.example.org/zz/demo.git") != base
+    assert grow.norm("https://example.org/zz/demo2.git") != base
+
+
+def test_address_devkit_remote_variants_refused(tmp_path):
+    env = genv(tmp_path)
+    fake = tmp_path / "fake-devkit"
+    sh(env, "init", "-q", fake)
+    sh(env, "remote", "add", "origin", "https://example.org/zz/demo-kit.git", cwd=fake)
+    for a in ("https://example.org:443/zz/demo-kit.git", "https://www.example.org/zz/demo-kit", "https://example.org//zz//demo-kit.git/",
+              "ssh://git@example.org:22/zz/demo-kit.git"):
+        assert grow.check_address(a, fake, env) == grow.MSG_FORM_SELF, a
+
+
+def _self_like_remote(w):
+    """devkit 저장소의 객체를 가진 bare 저장소(저장소 밖) — 가지 main이 devkit의 HEAD 커밋이다."""
+    head = sh(w.env, "rev-parse", "HEAD", cwd=REPO).stdout.decode().strip()
+    other = w.tmp / "self-like.git"
+    sh(w.env, "clone", "-q", "--bare", "--shared", str(REPO), other)
+    sh(w.env, "--git-dir=" + str(other), "update-ref", "refs/heads/main", head)
+    return other
+
+
+def test_copy_that_holds_devkit_commit_stops_after_fetch(w):
+    other = _self_like_remote(w)
+    w.write_pc([L(1), L(2)])
+    before = w.pc_file().read_bytes()
+    rc, text = w.go(copy=str(other), unverified=True)
+    assert (rc, text) == (1, MSG_SELF_TXT)
+    assert w.pc_file().read_bytes() == before
+    assert w.copy_ref() is None                       # 받은 기록을 앞서 받아 둔 커밋으로 올리지 않는다
+    assert w.go() == (1, MSG_SELF_TXT)
+
+
+def test_copy_self_check_skipped_when_devkit_is_not_git(monkeypatch, w):
+    other = _self_like_remote(w)
+    plain = w.tmp / "plain-devkit"
+    plain.mkdir()
+    monkeypatch.setattr(grow, "devkit_root", lambda: plain)
+    rc, text = w.go(copy=str(other), unverified=True)
+    assert rc == 0, text
+
+
+@pytest.mark.parametrize("addr", [
+    "https://example.com/a/b.git?access_token=sekrit99",
+    "https://example.com/a/b.git#frag-sekrit99",
+    "ssh://user:sekrit99@example.com/a/b.git",
+    "git@example.com:a/b.git?x=sekrit99",
+    "/tmp/some-bare.git?sekrit99",
+    "/tmp/some-bare.git#sekrit99",
+])
+def test_address_query_fragment_and_ssh_password_refused(tmp_path, addr):
+    msg = grow.check_address(addr, tmp_path / "fake-root", genv(tmp_path))
+    assert msg == "주소에 자격을 넣지 않습니다"
+    assert "sekrit99" not in msg and "example.com" not in msg
+
+
+def test_address_query_refused_in_run_without_echo(w):
+    rc, text = w.go(copy="https://example.com/a/b.git?access_token=sekrit99")
+    assert (rc, text) == (1, "주소에 자격을 넣지 않습니다")
+    assert not grow.copy_dir(w.home).exists()
+
+
+def test_address_ssh_user_without_password_passes(tmp_path):
+    assert grow.check_address("ssh://git@example.com/a/b.git", tmp_path / "fake-root", genv(tmp_path)) is None
+    assert grow.check_address("ssh://git@example.com:2222/a/b.git", tmp_path / "fake-root", genv(tmp_path)) is None
+
+
+def test_run_scrubs_repo_pointing_env_and_pins_common_dir_for_copy(monkeypatch):
+    calls = []
+
+    def fake(args, **kw):
+        calls.append(kw["env"])
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(grow.subprocess, "run", fake)
+    env = {"PATH": "/bin", "GIT_COMMON_DIR": "/evil", "GIT_OBJECT_DIRECTORY": "/o", "GIT_ALTERNATE_OBJECT_DIRECTORIES": "/a",
+           "GIT_NAMESPACE": "ns", "GIT_DEFAULT_HASH": "sha256"}
+    grow._run(["status"], env)
+    for k in env:
+        if k != "PATH":
+            assert k not in calls[-1], k
+    grow._run(["--git-dir=/h/.devkit-grow/copy.git", "-c", "core.hooksPath=/h/.devkit-grow/copy.git/no-hooks", "fetch"], env, net=True)
+    e = calls[-1]
+    assert e["GIT_COMMON_DIR"] == "/h/.devkit-grow/copy.git"
+    for k in ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_DEFAULT_HASH"):
+        assert k not in e
+    # extra가 덮을 수 없다
+    grow._run(["--git-dir=/h/c.git", "x"], env, extra={"GIT_AUTHOR_NAME": "devkit"})
+    assert calls[-1]["GIT_COMMON_DIR"] == "/h/c.git" and calls[-1]["GIT_AUTHOR_NAME"] == "devkit"
+
+
+def test_scan_names_adds_git_top_of_project(w):
+    top = w.tmp / "demo-shop"
+    (top / ".git").mkdir(parents=True)
+    (top / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    deep = top / "src" / "deep"
+    deep.mkdir(parents=True)
+    names, _had = grow.scan_names(w.home, deep, w.cfg)
+    assert names == ["fakehome", "deep", "demo-shop"]
+    w.write_pc([L(1, reason="demo-shop 에서")])
+    w.proj = deep
+    rc, text = w.first()
+    assert rc == 0 and "걸린 줄 1개" in text and "이름이 들어 있음" in text

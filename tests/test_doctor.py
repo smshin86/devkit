@@ -976,6 +976,13 @@ def test_dead_real_table_zero_and_sample_fits(doctor, tmp_path):
 
 # ---------- 0.10.1 T15 ----------
 
+def test_skill_no_approved_without_a_watching_user():
+    lines = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+    hit = [l for l in lines if "지켜보지 않는 실행" in l]
+    assert len(hit) == 1 and "`grow --approved`" in hit[0] and "`pull --approved`" in hit[0] and "치지 않는다" in hit[0]
+    assert len(lines) <= 60
+
+
 def test_skill_test_break_line():
     lines = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8").splitlines()
     i = next(i for i, l in enumerate(lines) if l.startswith("- 승인받은 글·코드 고침"))
@@ -1127,7 +1134,7 @@ def test_diag_grow_writes_nothing(doctor, tmp_path):
     assert text.splitlines()[-1] == "망에 나가지 않았습니다."
 
 
-def test_diag_grow_does_not_call_run(doctor, tmp_path, monkeypatch):
+def test_diag_does_not_reach_the_copy_over_the_network(doctor, tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(KIT / "scripts"))
     import grow
     w, repo = world_with_repo(tmp_path)
@@ -1136,9 +1143,21 @@ def test_diag_grow_does_not_call_run(doctor, tmp_path, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("진단이 맞추기를 불렀다")
 
+    real = grow._run
+
+    def guard(args, env, net=False, **kw):
+        # state가 설정 한 줄을 읽는 로컬 git은 지나가고, 망에 나가는 호출과 사본을 받는 명령은 불리면 터진다
+        if net or any(a in args for a in ("ls-remote", "fetch", "push", "clone")):
+            raise AssertionError("진단이 사본에 망을 냈다")
+        return real(args, env, net=net, **kw)
+
     monkeypatch.setattr(grow, "run", boom)
-    monkeypatch.setattr(grow, "_run", boom)
-    assert "## 자라는 목록" in doctor.diag_text(dd(doctor, w, repo))
+    monkeypatch.setattr(grow, "_run", guard)
+    data = dd(doctor, w, repo)
+    # 불리면 터지는 것으로 바꿔 끼웠다 — diag_data가 불렀다면 data["grow"]가 {"error": ...}가 된다
+    assert "error" not in data["grow"] and data["grow"]["copy"] is not None
+    assert "## 자라는 목록" in doctor.diag_text(data)
+
 
 
 def test_diag_grow_state_error(doctor, tmp_path, monkeypatch):

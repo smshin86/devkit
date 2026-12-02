@@ -31,7 +31,7 @@ RE_SCP = re.compile(r"[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):([^/].*)")
 RE_MASK = re.compile("[\x00-\x1f\x7f‎‏‪-‮⁦-⁩  ]")
 
 _AUTH = ("authentication failed", "could not read username", "could not read password", "terminal prompts disabled",
-         "permission denied (publickey", "invalid username or password", "http basic: access denied", "401", "403")
+         "permission denied (publickey", "invalid username or password", "http basic: access denied", "returned error: 401", "returned error: 403")
 _WRITE = ("write access", "not allowed to push", "pre-receive hook declined", "protected branch")
 _NET = ("could not resolve host", "connection refused", "connection timed out", "network is unreachable", "failed to connect",
         "could not read from remote repository", "host key verification failed", "unable to access")
@@ -66,6 +66,7 @@ MSG_FORM_TOKEN = "주소에 자격을 넣지 않습니다"
 MSG_FORM_INSIDE = "devkit 저장소 안의 길은 받지 않습니다"
 MSG_FORM_BARE = "작업 폴더 없는 저장소만 받습니다"
 MSG_FORM_SELF = "devkit 저장소 자신의 원격은 받지 않습니다 — 사본은 비공개 저장소에"
+MSG_SELF_COPY = "사본이 이 저장소 자신으로 보입니다 — ~/.devkit-grow/copy.git 만 지우고 다른 주소로"
 
 
 def _mods():
@@ -99,10 +100,14 @@ def classify(stderr_text, timed_out):
 def _run(args, env, net=False, iso=None, cwd=None, extra=None):
     """git을 부른다. (rc, 표준 출력 bytes, 낱말 또는 None). rc 0이면 낱말은 None. stderr는 돌려주지 않는다."""
     e = dict(os.environ if env is None else env)
-    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_DEFAULT_HASH"):
         e.pop(k, None)
     e["GIT_TERMINAL_PROMPT"] = "0"
     e["GCM_INTERACTIVE"] = "never"
+    if args and str(args[0]).startswith("--git-dir="):
+        # copy.git을 겨누는 호출(G(home)) — copy.git/commondir 파일이 설정을 다른 폴더에서 읽게 하지 못하도록 못 박는다
+        e["GIT_COMMON_DIR"] = os.path.abspath(str(args[0])[len("--git-dir="):])
     run_cwd = cwd
     if iso is not None:
         home, gitconfig = iso
@@ -112,6 +117,7 @@ def _run(args, env, net=False, iso=None, cwd=None, extra=None):
         e["USERPROFILE"] = str(home)
         for k in ("XDG_CONFIG_HOME", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
             e.pop(k, None)
+        e["GIT_CEILING_DIRECTORIES"] = os.path.realpath(os.path.dirname(str(home)))   # 홈이 git 저장소여도 위로 올라가 읽지 않게
         run_cwd = str(home)
     if extra:
         e.update(extra)
@@ -149,11 +155,17 @@ def https_form(addr):
 
 
 def norm(addr):
-    """견줌 꼴. 네트워크 주소는 <호스트>/<길>을 소문자로 끝 `/` → `.git` → `/` 차례로 뗀 것 · 이 PC의 길은 realpath."""
+    """견줌 꼴. 네트워크 주소는 <호스트>/<길>을 소문자로 · 호스트 앞의 `www.` · 기본 포트 `:443` · 겹친 `/`를 접고 끝 `/` → `.git` → `/` 차례로 뗀 것 · 이 PC의 길은 realpath."""
     hf = https_form(addr)
     if hf is None:
         return os.path.realpath(addr) if _is_local(addr) else addr
     s = hf[len("https://"):].lower()
+    host, _sl, path = s.partition("/")
+    if host.endswith(":443"):
+        host = host[:-4]
+    if host.startswith("www."):
+        host = host[4:]
+    s = host + "/" + "/".join(x for x in path.split("/") if x)
     if s.endswith("/"):
         s = s[:-1]
     if s.endswith(".git"):
@@ -196,8 +208,14 @@ def _form_error(addr):
         return MSG_FORM_DASH
     if addr.startswith("http://") or addr.startswith("git://"):
         return MSG_FORM_KIND
+    if "?" in addr or "#" in addr:
+        return MSG_FORM_TOKEN
     if addr.startswith("https://") and "@" in addr:
         return MSG_FORM_TOKEN
+    if addr.startswith("ssh://"):
+        auth = addr[len("ssh://"):].split("/", 1)[0]
+        if "@" in auth and ":" in auth.split("@", 1)[0]:
+            return MSG_FORM_TOKEN
     if addr.startswith("https://"):
         rest = addr[len("https://"):]
         if "/" not in rest or rest.split("/", 1)[0] == "" or rest.split("/", 1)[1] == "":
@@ -309,8 +327,29 @@ def _copy_url(home, env):
     return txt or None
 
 
+def place_ok(home):
+    """copy.git의 자리 꼴 — copy.git · no-hooks가 링크 아닌 폴더 · no-hooks가 빔 · config가 링크 아닌 보통 파일 · commondir 없음.
+    git을 부르지 않고 파일 시스템만 본다(copy.git을 겨누는 첫 git 호출 앞에서 쓴다)."""
+    cd = copy_dir(home)
+    nh = cd / "no-hooks"
+    cfg = cd / "config"
+    try:
+        for d in (cd, nh):
+            if os.path.islink(str(d)) or not os.path.isdir(str(d)):
+                return False
+        if os.listdir(str(nh)):
+            return False
+        if os.path.islink(str(cfg)) or not os.path.isfile(str(cfg)):
+            return False
+        return not os.path.lexists(str(cd / "commondir"))
+    except OSError:
+        return False
+
+
 def config_ok(home, env, root):
-    """copy.git/config의 키가 허용 목록 안이고 remote.origin.url이 한 번뿐이며 받는 꼴을 다시 통과하나."""
+    """자리 꼴이 맞고 copy.git/config의 키가 허용 목록 안이며 remote.origin.url이 한 번뿐이고 받는 꼴을 다시 통과하나."""
+    if not place_ok(home):
+        return False
     cfg = copy_dir(home) / "config"
     rc, out, _w = _run(["config", "--file", str(cfg), "--name-only", "--list"], env)
     if rc != 0:
@@ -378,7 +417,7 @@ def _tail(p):
 
 
 def scan_names(home, project, cfg):
-    """(이름 목록, 프로젝트 기록이 있었나). 홈의 끝 이름 · project의 끝 이름 · devkit이 켜진 기록의 projectPath 끝 이름들."""
+    """(이름 목록, 프로젝트 기록이 있었나). 홈의 끝 이름 · project의 끝 이름과 그 폴더가 든 저장소 맨 위 폴더의 끝 이름 · devkit이 켜진 기록의 projectPath 끝 이름들."""
     conduct, _results = _mods()
     names = []
     had = False
@@ -386,6 +425,9 @@ def scan_names(home, project, cfg):
         names.append(Path(home).name)
     if project:
         names.append(_tail(str(project)))
+        top = conduct.git_top(project)                      # 하위 폴더에서 쳐도 저장소 맨 위 폴더의 이름을 놓치지 않게
+        if top is not None:
+            names.append(_tail(str(top)))
     if cfg is not None:
         state, data = conduct.read_json(Path(cfg) / "plugins" / "installed_plugins.json")
         if state == "ok" and isinstance(data, dict):
@@ -558,8 +600,8 @@ def _upload(home, env, commit, copy_raw, ups):
                 pass
 
 
-def _fetch(home, env):
-    """(상태, 값). 상태 'ok' 값 (old, new) · 'err' 값 (rc, 글). new가 None이면 빈 사본."""
+def _fetch(home, env, root=None):
+    """(상태, 값). 상태 'ok' 값 (old, new) · 'err' 값 (rc, 글). new가 None이면 빈 사본. root(devkit 저장소)가 git 저장소이고 받은 커밋이 그 객체에 있으면 err."""
     gg = G(home)
     rc, out, _w = _run(gg + ["rev-parse", "--verify", "-q", "refs/remotes/origin/main^{commit}"], env)
     old = out.decode("utf-8", errors="replace").strip() if rc == 0 and out.strip() else None
@@ -578,6 +620,10 @@ def _fetch(home, env):
     new = out.decode("utf-8", errors="replace").strip()
     if rc != 0 or not new:
         return "err", (1, MSG_COMPARE % (w or "그 밖"))
+    if root is not None and os.path.lexists(os.path.join(str(root), ".git")):
+        rc, _o, _w = _run(["-C", str(root), "cat-file", "-e", new + "^{commit}"], env)
+        if rc == 0:
+            return "err", (1, MSG_SELF_COPY)
     return "ok", (old, new)
 
 
@@ -674,7 +720,7 @@ def run(home, cfg, project, copy=None, unverified=False, approved=None, env=None
         return (1, MSG_CONFIG)
     url = _copy_url(home, e)
     # 6 받기
-    st, val = _fetch(home, e)
+    st, val = _fetch(home, e, root)
     if st == "err":
         return val
     old, new = val
