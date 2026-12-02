@@ -392,6 +392,15 @@ def test_default_lock_root_is_what_conftest_watches():
     assert _default_of(SH, "S", pw) == cf.REAL_ROOT
 
 
+def test_conftest_real_root_ignores_home(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/devkit-test")
+    spec = importlib.util.spec_from_file_location("conftest_copy_home", str(ROOT / "tests" / "conftest.py"))
+    cf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cf)
+    assert cf.REAL_ROOT == os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "zzz-devkit-stage")
+    assert not cf.REAL_ROOT.startswith("/home/devkit-test/")
+
+
 def test_locked_static():
     t = LK.read_text(encoding="utf-8")
     ls = t.split("\n")
