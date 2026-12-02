@@ -511,7 +511,7 @@ def test_real_kit_superpowers_is_off(tmp_path):
             install_tool(w, "superpowers")
         r = run(w, script=CONDUCT)
         assert r.returncode == 0 and r.stderr == b"", step
-        assert status(r, "superpowers") == "쓰지 않기로 내려 둠 · 그 줄은 한 장대로", step
+        assert status(r, "superpowers") == "쓰지 않기로 내려 둠 · 표가 부르지 않는다", step
         b = block(r)
         assert "superpowers@claude-plugins-official" not in b and "writing-plans" not in b, step
         assert status(r, "mattpocock-skills").startswith("없음"), step
@@ -538,7 +538,7 @@ def test_use_false(tmp_path):
     k = kit_copy(tmp_path, fake_tools(off))
     r = run(w, script=k / "scripts" / "conduct.py")
     assert r.returncode == 0 and r.stderr == b""
-    assert status(r, "superpowers") == "쓰지 않기로 내려 둠 · 그 줄은 한 장대로"
+    assert status(r, "superpowers") == "쓰지 않기로 내려 둠 · 표가 부르지 않는다"
     assert status(r, "mattpocock-skills").startswith("없음")
 
 
@@ -1011,3 +1011,46 @@ def test_hook_tool_line_stops_at_own_git(tmp_path):
     r = run(dict(w, proj=own))
     sane(r)
     assert status(r, "superpowers") == "깨짐(다른 폴더에만 깔림) · doctor를 돌려 보세요 · 그동안은 한 장대로"
+
+
+# ---------- 0.10.1 T3 ----------
+
+def test_tail_and_short_path():
+    from pathlib import PurePosixPath as P
+    c = load_conduct()
+    assert c.tail_path(P("/opt/zz/tool/1.0")) == ".../tool/1.0"
+    assert c.tail_path(P("/x")) == ".../x"
+    assert c.tail_path(P("/opt/한글/1.0")) is None
+    assert c.tail_path(P("/opt/a b")) is None
+    assert c.tail_path(P("/")) is None
+    assert c.short_path(P("/h/zz/.claude/x"), P("/h/zz")) == "~/.claude/x"
+    assert c.short_path(P("/h/zz/a b"), P("/h/zz")) is None
+    assert c.short_path(P("/opt/zz/tool/1.0"), P("/h/zz")) == ".../tool/1.0"
+    assert c.short_path(P("/opt/t/1.0"), None) == ".../t/1.0"
+
+
+def test_skill_place_outside_home_is_cut(tmp_path):
+    # 홈 밖 설정 폴더: skill 줄은 끝 두 칸만 · read 도구 줄과 agent 도구 줄은 길 전체(모델이 그 길로 Read한다 — F8)
+    w = fake_world(tmp_path)
+    w["cfg"] = tmp_path / "outside" / "cfg"
+    w["cfg"].mkdir(parents=True)
+    tools = fake_tools()
+    sroot = _rp(install_tool(w, "superpowers", tools=tools))
+    proot = _rp(install_tool(w, "pstack", tools=tools))
+    install_tool(w, "effort-router", tools=tools)
+    k = kit_copy(tmp_path, tools)
+    r = run(w, script=k / "scripts" / "conduct.py")
+    sane(r)
+    cfg = os.path.realpath(str(w["cfg"]))
+    sp = status(r, "superpowers")
+    assert sp == "있음 · Skill로 부른다 · 자리 .../%s/%s" % (sroot.parent.name, sroot.name)
+    assert cfg not in sp
+    assert str(proot) in status(r, "pstack")
+    er = tool_of("effort-router")
+    assert cfg + "/" + er["probe"][0] in status(r, "effort-router")
+
+
+def test_off_text_only_in_conduct():
+    src = CONDUCT.read_text(encoding="utf-8")
+    assert "쓰지 않기로 내려 둠 · 표가 부르지 않는다" in src and "그 줄은 한 장대로" not in src
+    assert "쓰지 않기로 내려 둠" in CONDUCT_MD.read_text(encoding="utf-8")      # 22줄의 인용은 그대로

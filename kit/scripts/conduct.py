@@ -216,6 +216,33 @@ def show_path(p, home):
     return prefix + rest
 
 
+def tail_path(p):
+    """순수 함수(파일 계를 보지 않는다). 뿌리를 뺀 칸 가운데 끝 둘(하나면 하나)을 `.../<둘째>/<끝>`으로. 칸마다 LOC_RE에 안 맞거나 칸이 없으면 None."""
+    try:
+        pp = Path(p)
+        parts = pp.parts[1:] if pp.anchor else pp.parts
+        if not parts:
+            return None
+        cells = parts[-2:]
+        for cell in cells:
+            if LOC_RE.fullmatch(cell) is None:
+                return None
+        return ".../" + "/".join(cells)
+    except Exception:
+        return None
+
+
+def short_path(p, home):
+    """순수 함수. home이 있고 p가 홈 아래면 `show_path`(None일 수 있음), 아니면 `tail_path`."""
+    if home is not None:
+        try:
+            p.relative_to(home)
+        except (ValueError, TypeError):
+            return tail_path(p)
+        return show_path(p, home)
+    return tail_path(p)
+
+
 def sha256_file(p) -> str:
     h = hashlib.sha256()
     with open(str(p), "rb") as f:
@@ -252,7 +279,7 @@ def _ok_text(tool, loc):
 
 def _status(tool, cfg, project, home):
     if tool["use"] is False:
-        return ("off", "쓰지 않기로 내려 둠 · 그 줄은 한 장대로")
+        return ("off", "쓰지 않기로 내려 둠 · 표가 부르지 않는다")
     if cfg is None:
         return _missing(tool)
     cfg = Path(cfg)
@@ -312,7 +339,11 @@ def _status(tool, cfg, project, home):
         for rel in tool["read"]:
             if sha256_file(os.path.join(real, rel)) != tool["read_sha256"][rel]:
                 return ("drift", "확인한 판과 다름" + TAIL_BROKEN)
-    loc = show_path(Path(real), None if home is None else _real(home))
+    rhome = None if home is None else _real(home)
+    if tool["call"] == "skill":                                # 모델은 Skill로 부르지 그 길을 읽지 않는다 — 홈 밖 길은 끝 두 칸만
+        loc = short_path(Path(real), rhome)
+    else:
+        loc = show_path(Path(real), rhome)
     if tool["call"] == "read" and loc is None:
         return _broken("자리를 보일 수 없음")
     return ("ok", _ok_text(tool, loc))
