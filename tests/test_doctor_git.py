@@ -912,3 +912,75 @@ def test_unknown_args_usage(tmp_path):
         rc, out, err = run(w, *args)
         assert rc == 1, args
         assert "쓰는 법" in out
+
+
+# ---------- 0.10.1 T11 ----------
+
+FOUR = "- 앞 판과 견줄 수 없어 깔린 판을 그대로 봄:"
+
+
+def _rd_world(tmp_path):
+    w = world(tmp_path)
+    plain = tmp_path / "mkt_plain"; plain.mkdir()
+    set_market(w, extra={"cursor-plugins": {"source": {"source": "github", "repo": "zz/plugins"}, "installLocation": str(plain)}})
+    return w
+
+
+def test_read_diff_no_prev_shows_hooks(tmp_path):
+    w = _rd_world(tmp_path)
+    root = install(w, "pstack", version="1.0.0", sha="c" * 40)
+    rc, out, err = run(w, "read-diff", "pstack")
+    lines = out.splitlines()
+    assert rc == 2
+    i = lines.index(FOUR)
+    assert lines[i - 1] == "- hooks/ 아래 바뀐 것: 셀 수 없음"
+    assert lines[i + 1:i + 4] == ["- 깔린 판의 hooks/hooks.json: 없음",
+                                  "- 깔린 판의 훅 선언(.claude-plugin/plugin.json의 hooks 칸): 없음",
+                                  "- (알림) 훅은 마켓 항목에서도 선언될 수 있습니다 — 여기서는 보지 않았습니다"]
+    (root / "hooks").mkdir(); (root / "hooks" / "hooks.json").write_text("{}", encoding="utf-8")
+    (root / ".claude-plugin").mkdir(exist_ok=True)
+    (root / ".claude-plugin" / "plugin.json").write_text('{"hooks": "./h.json"}', encoding="utf-8")
+    rc, out, err = run(w, "read-diff", "pstack")
+    assert "- 깔린 판의 hooks/hooks.json: 있음" in out.splitlines()
+    assert "- 깔린 판의 훅 선언(.claude-plugin/plugin.json의 hooks 칸): 있음" in out.splitlines()
+    (root / ".claude-plugin" / "plugin.json").write_text("[1]", encoding="utf-8")
+    rc, out, err = run(w, "read-diff", "pstack")
+    assert "- 깔린 판의 훅 선언(.claude-plugin/plugin.json의 hooks 칸): 읽지 못함" in out.splitlines()
+    assert out.splitlines()[-1] == "승인되면: doctor.py accept-read pstack --commit " + "c" * 40
+
+
+def test_installed_hooks_unit(doctor, tmp_path):
+    f = tmp_path / "f"; f.write_text("x", encoding="utf-8")
+    for bad in (str(f), "rel/path", None, str(tmp_path / "none")):
+        assert doctor._installed_hooks(bad) == ("읽지 못함", "읽지 못함"), bad
+    d = tmp_path / "d"; (d / "hooks" / "hooks.json").mkdir(parents=True)
+    assert doctor._installed_hooks(str(d))[0] == "읽지 못함"
+
+
+def test_skill_read_diff_hooks_sentence():
+    t = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8")
+    assert "셀 수 없으면 스크립트가 찍은 깔린 판의 훅 있음·없음을 보인다" in t
+
+
+def test_read_diff_counts_no_four_lines(tmp_path):
+    w = world(tmp_path)
+    mkt = tmp_path / "mkt"
+    (mkt / "skills" / "poteto-mode" / "playbooks").mkdir(parents=True)
+    git(w, mkt, "init", "-q", "-b", "main")
+    pb = mkt / "skills" / "poteto-mode" / "playbooks" / "bug-fix.md"
+    pb.write_text("one\n", encoding="utf-8")
+    git(w, mkt, "add", "-A"); git(w, mkt, "commit", "-q", "-m", "a")
+    old = git(w, mkt, "rev-parse", "HEAD").strip()
+    pb.write_text("one\ntwo\n", encoding="utf-8")
+    (mkt / "hooks").mkdir()
+    (mkt / "hooks" / "h.json").write_text("{}\n", encoding="utf-8")
+    git(w, mkt, "add", "-A"); git(w, mkt, "commit", "-q", "-m", "b")
+    new = git(w, mkt, "rev-parse", "HEAD").strip()
+    data = json.loads(tools_bytes(w).decode("utf-8"))
+    tool_of(data, "pstack")["checked_commit"] = old
+    tools_path(w).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    set_market(w, extra={"cursor-plugins": {"source": {"source": "github", "repo": "zz/plugins"}, "installLocation": str(mkt)}})
+    install(w, "pstack", version="1.0.0", sha=new)
+    rc, out, err = run(w, "read-diff", "pstack")
+    assert rc == 2, out
+    assert FOUR not in out.splitlines()

@@ -1097,6 +1097,32 @@ def _read_state(cfg, project, home, tool):
     return (kind, rec, prints)
 
 
+def _installed_hooks(install_path):
+    """(hooks/hooks.json, 훅 선언) — 깔린 판을 그대로 본 값, 각각 있음|없음|읽지 못함. 읽기만 한다.
+    install_path가 글이 아니거나 절대 길이 아니거나 폴더가 아니면 둘 다 읽지 못함. 받은 길 그대로(realpath 안 함)."""
+    bad = ("읽지 못함", "읽지 못함")
+    try:
+        if not isinstance(install_path, str) or not os.path.isabs(install_path) or not os.path.isdir(install_path):
+            return bad
+        hj = os.path.join(install_path, "hooks", "hooks.json")
+        if os.path.isfile(hj):
+            hooks_json = "있음"
+        elif not os.path.exists(hj):
+            hooks_json = "없음"
+        else:
+            hooks_json = "읽지 못함"
+    except (OSError, ValueError):
+        return bad
+    state, data = _conduct().read_json(Path(install_path) / ".claude-plugin" / "plugin.json")
+    if state == "none":
+        decl = "없음"
+    elif state == "bad" or not isinstance(data, dict):
+        decl = "읽지 못함"
+    else:
+        decl = "있음" if "hooks" in data else "없음"
+    return (hooks_json, decl)
+
+
 def read_diff(cfg, project, home, repo, tool_id, env=None):
     """(rc, 글). read 도구가 drift일 때 승인 화면의 재료. 아무것도 쓰지 않는다."""
     data = load_tools(Path(repo) / "kit" / "tools.json")
@@ -1121,6 +1147,12 @@ def read_diff(cfg, project, home, repo, tool_id, env=None):
                  "- 바뀐 파일 수: " + n(files),
                  "- 절차 파일에서 바뀐 줄 수: " + n(lines),
                  "- hooks/ 아래 바뀐 것: " + n(hooks)]
+    if files is None and lines is None and hooks is None:
+        hooks_json, decl = _installed_hooks(rec.get("installPath"))
+        lines_out += ["- 앞 판과 견줄 수 없어 깔린 판을 그대로 봄:",
+                      "- 깔린 판의 hooks/hooks.json: " + hooks_json,
+                      "- 깔린 판의 훅 선언(.claude-plugin/plugin.json의 hooks 칸): " + decl,
+                      "- (알림) 훅은 마켓 항목에서도 선언될 수 있습니다 — 여기서는 보지 않았습니다"]
     for rel in tool["read"]:
         got = (prints or {}).get(rel)
         lines_out.append("- 지문 %s: %s" % (rel, "읽을 수 없음" if got is None else ("맞음" if got == tool["read_sha256"].get(rel) else "다름")))
