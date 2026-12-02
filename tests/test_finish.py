@@ -1,5 +1,7 @@
 import ast
+import hashlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -7,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+import types
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +37,7 @@ GAP = ...   # payload에서 열쇠를 뺀다는 표시
 @pytest.fixture(autouse=True)
 def _no_project_dir(monkeypatch):
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)     # Claude Code 안에서 돌려도 같은 결과
+    monkeypatch.delenv("DEVKIT_RESULT_NUDGE", raising=False)
 
 
 def run(raw, home, cwd, env=None):
@@ -228,7 +232,8 @@ def test_under_cwd_forms():
 def test_only_edit_tools_count(tmp_path, home, proj):
     lines = [user_text("해 줘"), assistant_tool("Read", file_path="/p/a.py"),
              assistant_tool("Bash", command="echo hi > /p/a.py"), assistant_tool("Grep", pattern="x", path="/p")]
-    assert silent(go(tmp_path, home, proj, lines))
+    r = go(tmp_path, home, proj, lines)
+    assert speaks(r) and json.loads(r.stdout)["reason"] == F.RESULT_REASON     # 점검 귀띔은 없다 — 도구 셋이라 결과 귀띔만
 
 
 def test_empty_or_non_text_path_not_counted(tmp_path, home, proj):
@@ -818,3 +823,299 @@ def test_docstring_keeps_promises():
     doc = ast.get_docstring(ast.parse(SCRIPT.read_text(encoding="utf-8")))
     for s in ("하위 프로세스를 부르지 않는다", "파일을 만들지 않는다", "CLAUDE_PROJECT_DIR", "고친 시각"):
         assert s in doc, s
+
+
+# ---------- 0.10.4 046 ③ ----------
+
+CHECK_SHA = "50fbb5e911bcaae3e51ae544e7ff817d8e454dce6de470003d9b69da292c9afc"   # 기준 커밋 f560298의 점검 출력(792바이트)
+SCREEN_ANSWER = "파일이 남지 않아도 둘 이상의 파일 · 자료를 읽어 정리한 답이면 조사다"   # tests/test_conduct.py와 같은 글자
+KIT_WORDS = ("로그", "이력", "피드백", "설정", "데이터")
+RCMD = "python3 '/k/scripts/results.py' add --kind '조사' --row '5' --tool '없음'"
+
+
+def two_tools(*extra):
+    return [user_text("해 줘"), assistant_tool("Read", file_path="/p/a.md"), assistant_tool("Bash", command="cat /p/b.md")] + list(extra)
+
+
+def reason_of(r):
+    assert speaks(r)
+    return json.loads(r.stdout)["reason"]
+
+
+def go_plus(tmp_path, home, proj, lines, extra=None, env=None, **kw):     # 입력에 열쇠를 더하거나 환경 변수를 준다
+    tx = write_tx(tmp_path / "tx" / "t.jsonl", lines)
+    d = json.loads(payload(tx, **kw))
+    d.update(extra or {})
+    return run(json.dumps(d, ensure_ascii=False), home, proj, env=env)
+
+
+def multi_tool(*pairs):                                                    # 한 assistant 줄에 tool_use 여럿
+    return {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t%d" % i, "name": n, "input": inp} for i, (n, inp) in enumerate(pairs)]}}
+
+
+def test_result_nudge_two_tools_no_trace(tmp_path, home, proj):
+    r = go(tmp_path, home, proj, two_tools())
+    assert reason_of(r) == F.RESULT_REASON
+    assert all(b < 0x80 for b in r.stdout) and r.stdout.endswith(b"\n") and r.stdout.count(b"\n") == 1
+    assert set(json.loads(r.stdout)) == {"decision", "reason"}
+    for lines in ([user_text("해 줘"), assistant_tool("Read", file_path="/p/a.md"), assistant_tool("Read", file_path="/p/b.md")],
+                  [user_text("해 줘"), assistant_tool("Read", file_path="/p/a.md"), assistant_tool("WebFetch", url="http://x")],
+                  [user_text("해 줘"), multi_tool(("Read", {}), ("Grep", {}))],
+                  [user_text("해 줘"), assistant_tool("Agent", prompt="x")],
+                  [user_text("해 줘"), assistant_tool("Task", prompt="x")]):
+        assert reason_of(go(tmp_path, home, proj, lines)) == F.RESULT_REASON, lines
+
+
+def test_result_one_or_zero_tools_silent(tmp_path, home, proj):
+    u = user_text("해 줘")
+    read = assistant_tool("Read", file_path="/p/a.md")
+    for lines in ([u],
+                  [u, read],
+                  [u, read, assistant_tool("Skill", skill="devkit:check")],
+                  [u, assistant_tool("TodoWrite"), assistant_tool("TaskCreate"), assistant_tool("AskUserQuestion"), read],
+                  [u, assistant_tool("ExitPlanMode"), assistant_tool("ToolSearch"), read],
+                  [u] + [assistant_tool(n) for n in ("SendUserFile", "SendMessage", "ScheduleWakeup", "ReadNotifications", "ListAgents")] + [read],
+                  [u] + [assistant_tool(n) for n in ("Monitor", "TaskOutput", "BashOutput", "KillShell", "TaskStop")] + [read]):
+        assert silent(go(tmp_path, home, proj, lines)), lines
+
+
+@pytest.mark.parametrize("tool,cmd", [
+    ("Bash", RCMD),
+    ("Bash", "python3 /k/scripts/results.py answer --at 'x' --word '덕'"),
+    ("Bash", '"$D/results.py" add'),
+    ("PowerShell", "& 'C:\\k\\scripts\\results.py' add"),
+    ("Bash", "python3 -c \"import subprocess; subprocess.run(['python3', '/k/scripts/results.py', 'add', '--kind', '조사'])\""),
+])
+def test_result_trace_write_commands_silent(tmp_path, home, proj, tool, cmd):
+    assert silent(go(tmp_path, home, proj, two_tools(assistant_tool(tool, command=cmd))))
+
+
+@pytest.mark.parametrize("cmd", [
+    "python /k/scripts/results.py look --kind '조사'",
+    "cat /k/scripts/results.py",
+    "python analyze_results.py add",
+    "cat results.py.bak",
+    "echo results add",
+    "cat results.py | add",
+    "python3 /k/scripts/results.py",
+])
+def test_result_other_commands_are_not_trace(tmp_path, home, proj, cmd):
+    assert reason_of(go(tmp_path, home, proj, two_tools(assistant_tool("Bash", command=cmd)))) == F.RESULT_REASON
+
+
+def test_result_skill_call_silent(tmp_path, home, proj):
+    assert silent(go(tmp_path, home, proj, two_tools(assistant_tool("Skill", skill="devkit:result"))))
+    for s in ("devkit:check", "result", None):
+        assert reason_of(go(tmp_path, home, proj, two_tools(assistant_tool("Skill", skill=s)))) == F.RESULT_REASON, s
+
+
+@pytest.mark.parametrize("extra", [
+    assistant_tool("Skill", skill="devkit:doctor"),
+    assistant_tool("Bash", command="python3 /k/scripts/doctor.py grow"),
+    assistant_tool("Bash", command="python3 /k/scripts/grow.py pull"),
+], ids=["skill", "doctor-py", "grow-py"])
+def test_result_doctor_turn_silent(tmp_path, home, proj, extra):
+    assert silent(go(tmp_path, home, proj, two_tools(extra)))
+
+
+@pytest.mark.parametrize("active", [True, "true", 1, "false", None, GAP], ids=["true", "str-true", "one", "str-false", "none", "missing"])
+def test_result_stop_hook_active_not_exact_false_silent(tmp_path, home, proj, active):
+    assert silent(go(tmp_path, home, proj, two_tools(), active=active))
+
+
+def test_result_notification_turn_silent(tmp_path, home, proj):
+    read = assistant_tool("Read", file_path="/p/c.md")
+    assert silent(go(tmp_path, home, proj, two_tools(note_line(), read)))
+    assert silent(go(tmp_path, home, proj, two_tools(assistant_text(DONE), note_line(), read, read)))        # 기준 줄이 알림 줄
+    assert silent(go(tmp_path, home, proj, [read, read]))                                                    # 사용자 말 없음
+
+
+def test_result_sidechain_meta_not_counted(tmp_path, home, proj):
+    u, read = user_text("해 줘"), assistant_tool("Read", file_path="/p/a.md")
+    assert silent(go(tmp_path, home, proj, [u, read, dict(read, isSidechain=True)]))
+    assert silent(go(tmp_path, home, proj, [u, read, dict(read, isMeta=True)]))
+    side = dict(assistant_tool("Bash", command=RCMD), isSidechain=True)
+    assert reason_of(go(tmp_path, home, proj, two_tools(side))) == F.RESULT_REASON      # 곁가지 줄의 적기 명령은 흔적이 아니다
+
+
+def test_result_counts_only_after_base(tmp_path, home, proj):
+    assert silent(go(tmp_path, home, proj, two_tools(user_text("고마워"))))
+    lines = [user_text("해 줘"), assistant_tool("Bash", command=RCMD), user_text("하나 더"),
+             assistant_tool("Read", file_path="/p/a.md"), assistant_tool("Read", file_path="/p/b.md")]
+    assert reason_of(go(tmp_path, home, proj, lines)) == F.RESULT_REASON
+
+
+def test_both_true_one_combined_block(tmp_path, home, proj):
+    lines = [user_text("해 줘"), assistant_tool("Write", file_path="/p/a.py"), assistant_tool("Read", file_path="/p/a.md")]
+    r = go(tmp_path, home, proj, lines)
+    assert reason_of(r) == F.BOTH_REASON
+    assert r.stdout.count(b"\n") == 1
+    assert F.BOTH_REASON.splitlines()[:3] == F.REASON.splitlines()[:3]
+    assert F.BOTH_REASON.splitlines()[-1] == F.WAIT
+    assert F.RESULT_DO in F.BOTH_REASON
+    assert F.BOTH_REASON.count("답을 기다리") == 1
+
+
+def test_check_only_bytes_unchanged(tmp_path, home, proj):
+    u = user_text("해 줘")
+    write = assistant_tool("Write", file_path="/p/a.py")
+    outs = [go(tmp_path, home, proj, edit_lines("Write", file_path="/p/a.py")),
+            go(tmp_path, home, proj, [u, write, assistant_tool("Bash", command=RCMD)]),
+            go(tmp_path, home, proj, [u, write, assistant_tool("Skill", skill="devkit:result"), assistant_tool("Read", file_path="/p/a.md")]),
+            go_plus(tmp_path, home, proj, [u, write, assistant_tool("Read", file_path="/p/a.md")], env={"DEVKIT_RESULT_NUDGE": "off"})]
+    touch(proj / "b.py", T0 + 100)
+    outs.append(walk_go(tmp_path, home, proj, shell_lines()))
+    for r in outs:
+        assert speaks(r)
+        assert len(r.stdout) == 792 and hashlib.sha256(r.stdout).hexdigest() == CHECK_SHA
+
+
+@pytest.mark.parametrize("key,bad", [("last", None), ("last", 5), ("last", GAP),
+                                     ("cwd", None), ("cwd", ""), ("cwd", 7), ("cwd", GAP)])
+def test_result_broken_inputs_silent(tmp_path, home, proj, key, bad):
+    assert silent(go(tmp_path, home, proj, two_tools(), **{key: bad}))
+
+
+def test_result_broken_tool_use_lines_silent(tmp_path, home, proj):
+    def asst(content):
+        return {"type": "assistant", "message": {"role": "assistant", "content": content}}
+    lines = [user_text("해 줘"),
+             asst([{"type": "tool_use", "id": "t", "input": {}}]),
+             asst([{"type": "tool_use", "id": "t", "name": 5, "input": {}}]),
+             asst("tool_use"),
+             {"type": "assistant", "message": ["tool_use"]}]
+    assert silent(go(tmp_path, home, proj, lines))
+    assert silent(go(tmp_path, home, proj, lines + [assistant_tool("Read", file_path="/p/a.md")]))
+
+
+def test_result_input_not_dict_still_counts(tmp_path, home, proj):
+    def odd():
+        return {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Read", "input": []}]}}
+    assert reason_of(go(tmp_path, home, proj, [user_text("해 줘"), odd(), odd()])) == F.RESULT_REASON
+
+
+def test_result_failure_keeps_check_output(tmp_path, home, proj, monkeypatch):
+    def boom(data):
+        raise RuntimeError("x")
+    monkeypatch.setattr(F, "should_nudge_result", boom)
+
+    def call(lines):
+        tx = write_tx(tmp_path / "tx" / "t.jsonl", lines)
+        out = io.BytesIO()
+        monkeypatch.setattr(F.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(payload(tx).encode("utf-8"))))
+        monkeypatch.setattr(F.sys, "stdout", types.SimpleNamespace(buffer=out))
+        code = F.main()
+        return code, out.getvalue()
+    code, out = call(edit_lines("Write", file_path="/p/a.py"))
+    assert code == 0 and hashlib.sha256(out).hexdigest() == CHECK_SHA
+    code, out = call(two_tools())
+    assert code == 0 and out == b""
+
+
+RESULT_REASON_TEXT = (
+    "이 부탁이 결과물이 남는 일(코드 · 글 · 조사 · 설계)이었으면 `devkit:result`를 읽고 그 글대로 줄을 적고 한마디를 묻는다 — 파일이 남지 않아도 둘 이상의 파일 · 자료를 읽어 정리한 답이면 조사다.\n"
+    "잡담 · 파일이나 자료 하나만 보고 답한 물음 · 명령을 대신 돌려 결과만 전한 일이었거나 이 부탁에서 이미 적었으면 아무것도 더 하지 말고 그대로 끝낸다.\n"
+    "사용자의 답을 기다리는 중이면 아무것도 더 하지 말고 그대로 멈춘다.")
+RESULT_MARKED_REASON_TEXT = (
+    "이 부탁이 결과물이 남는 일(코드 · 글 · 조사 · 설계)이었으면 `devkit:result`를 읽고 그 글대로 줄을 적고 한마디를 묻는다 — 파일이 남지 않아도 둘 이상의 파일 · 자료를 읽어 정리한 답이면 조사다.\n"
+    "잡담 · 파일이나 자료 하나만 보고 답한 물음 · 명령을 대신 돌려 결과만 전한 일이었거나 이 부탁에서 이미 적었으면 결과 줄은 적지 않는다.\n"
+    "어느 쪽이든 다시 답하는 글에 앞 끝 보고의 `끝내기 전 점검:` 줄을 한 줄로 다시 적는다.\n"
+    "사용자의 답을 기다리는 중이면 아무것도 더 하지 말고 그대로 멈춘다.")
+BOTH_REASON_TEXT = (
+    "이번에 파일을 고쳤다. 끝 보고를 하기 전에 `devkit:check`를 읽고 그 글대로 아래 걸음을 지난다.\n"
+    "켜 본다 · 시험을 돌린다 · 있던 것으로 들어가 본다 · 부탁에 없는 것을 덜어 낸다\n"
+    "이미 했으면 `끝내기 전 점검:` 줄로 그렇게 적고 끝낸다.\n"
+    "이 부탁이 결과물이 남는 일(코드 · 글 · 조사 · 설계)이었으면 `devkit:result`를 읽고 그 글대로 줄을 적고 한마디를 묻는다 — 파일이 남지 않아도 둘 이상의 파일 · 자료를 읽어 정리한 답이면 조사다.\n"
+    "잡담 · 파일이나 자료 하나만 보고 답한 물음 · 명령을 대신 돌려 결과만 전한 일이었거나 이 부탁에서 이미 적었으면 결과 줄은 적지 않는다.\n"
+    "사용자의 답을 기다리는 중이면 아무것도 더 하지 말고 그대로 멈춘다.")
+
+
+def test_result_texts():
+    assert F.RESULT_REASON == RESULT_REASON_TEXT
+    assert F.RESULT_MARKED_REASON == RESULT_MARKED_REASON_TEXT
+    assert F.BOTH_REASON == BOTH_REASON_TEXT
+    assert [len(t.splitlines()) for t in (F.RESULT_REASON, F.RESULT_MARKED_REASON, F.BOTH_REASON)] == [3, 4, 6]
+    assert F.WAIT == F.REASON.splitlines()[-1]
+    for t in (F.RESULT_REASON, F.RESULT_MARKED_REASON, F.BOTH_REASON):
+        assert "`devkit:result`" in t.splitlines()[0 if t is not F.BOTH_REASON else 3] and SCREEN_ANSWER in t
+        for w in BED_WORDS + KIT_WORDS:
+            assert w not in t, w
+    assert F.RESULT_MIN == 2
+    assert F.NOT_WORK == ("Skill", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
+                          "EnterPlanMode", "ExitPlanMode", "ToolSearch", "SendUserFile", "SendMessage", "ScheduleWakeup",
+                          "ReadNotifications", "ListAgents", "Monitor", "TaskOutput", "BashOutput", "KillShell", "TaskStop")
+    assert F.QUIET_SKILLS == ("devkit:result", "devkit:doctor")
+    assert F.QUIET_SCRIPTS == ("doctor.py", "grow.py")
+    assert F.RESULT_SCRIPT == "results.py"
+    assert F.RESULT_WRITES == ("add", "answer")
+    assert F.NUDGE_ENV == "DEVKIT_RESULT_NUDGE"
+    assert F.TRIM == "'\"`;&|()<>,[]{}"
+
+
+def test_script_tokens_forms():
+    assert F.script_tokens("python3 '/k/scripts/results.py' add") == ["python3", "results.py", "add"]
+    assert F.script_tokens("python C:\\k\\results.py") == ["python", "results.py"]
+    assert F.script_tokens("a | b") == ["a", "", "b"]
+    assert F.quiets_result("Bash", {"command": "x/results.py add"}) is True
+    for cmd in ("cat /k/scripts/results.py", "python3 results.py look", "results.py", 5):
+        assert F.quiets_result("Bash", {"command": cmd}) is False, cmd
+    assert F.quiets_result("Skill", {"skill": "devkit:result"}) is True
+    assert F.quiets_result("Read", {"skill": "devkit:result"}) is False
+    assert F.tool_uses(None) == []
+    assert F.tool_uses(multi_tool(("Read", {"a": 1}), ("Bash", []))) == [("Read", {"a": 1}), ("Bash", {})]
+    assert F.pick_reason(False, False, True) is None
+    assert F.pick_reason(True, False, True) == F.REASON
+
+
+def test_result_hook_via_real_shell(tmp_path, home, proj):
+    tx = write_tx(tmp_path / "tx" / "t.jsonl", two_tools())
+    r = shell(KIT, payload(tx), home, proj)
+    assert r.returncode == 0
+    assert json.loads(r.stdout) == {"decision": "block", "reason": F.RESULT_REASON}
+
+
+def test_docstring_says_result_nudge():
+    doc = ast.get_docstring(ast.parse(SCRIPT.read_text(encoding="utf-8")))
+    for s in ("결과물이 남는 일인지는 가르지 않는다", "devkit:result", "둘 이상", "DEVKIT_RESULT_NUDGE"):
+        assert s in doc, s
+
+
+def test_result_marked_last_gets_keep_line(tmp_path, home, proj):
+    lines = [user_text("해 줘"), assistant_tool("Write", file_path="/p/a.py"), assistant_tool("Bash", command="pytest -q")]
+    assert reason_of(go(tmp_path, home, proj, lines, last=DONE)) == F.RESULT_MARKED_REASON
+    assert reason_of(go(tmp_path, home, proj, two_tools(), last=DONE)) == F.RESULT_MARKED_REASON
+    assert F.RESULT_KEEP in F.RESULT_MARKED_REASON
+    assert F.RESULT_KEEP not in F.RESULT_REASON
+
+
+def test_result_background_tool_silent(tmp_path, home, proj):
+    assert silent(go(tmp_path, home, proj, two_tools(assistant_tool("Bash", command="make", run_in_background=True))))
+    assert silent(go(tmp_path, home, proj, [user_text("해 줘"), assistant_tool("Agent", prompt="x", run_in_background=True)]))
+    for v in ("true", False, 1):
+        lines = two_tools(assistant_tool("Bash", command="make", run_in_background=v))
+        assert reason_of(go(tmp_path, home, proj, lines)) == F.RESULT_REASON, v
+
+
+def test_result_plan_mode_silent(tmp_path, home, proj):
+    assert silent(go_plus(tmp_path, home, proj, two_tools(), extra={"permission_mode": "plan"}))
+    for v in ("default", None, "Plan", 5):
+        assert reason_of(go_plus(tmp_path, home, proj, two_tools(), extra={"permission_mode": v})) == F.RESULT_REASON, v
+
+
+def test_result_env_off_silent(tmp_path, home, proj):
+    for v in ("off", " OFF "):
+        assert silent(go_plus(tmp_path, home, proj, two_tools(), env={"DEVKIT_RESULT_NUDGE": v})), v
+    for v in ("0", "", "on", "no"):
+        assert reason_of(go_plus(tmp_path, home, proj, two_tools(), env={"DEVKIT_RESULT_NUDGE": v})) == F.RESULT_REASON, v
+
+
+def test_result_after_nudge_then_notification(tmp_path, home, proj):
+    def seq(sixth):
+        return [user_text("해 줘"), assistant_tool("Write", file_path="/p/a.py"), assistant_tool("Bash", command="pytest -q"),
+                assistant_text(DONE), user_text("Stop hook feedback: x", isMeta=True), sixth, note_line(), assistant_text("알림 봤다")]
+    followed = assistant_text(DONE + "\n남긴 줄을 적었다. 어땠나?")
+    assert silent(go(tmp_path, home, proj, seq(followed), last="알림 봤다"))
+    not_followed = assistant_text("남긴 줄을 적었다.")                    # 귀띔 뒤 답에 점검 줄이 없음 — 남은 꼴
+    assert reason_of(go(tmp_path, home, proj, seq(not_followed), last="알림 봤다")) == F.REASON

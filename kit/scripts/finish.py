@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """AI가 일을 끝내려 할 때 한 번 끼어들어 끝내기 전 점검을 귀띔한다 (Stop 훅, python3 표준 라이브러리만).
 
-stdin의 JSON(기록 파일 길 · 마지막 말 · 작업 폴더)을 읽어, 셋이 다 참일 때만 막으며(block) 귀띔 글을 낸다:
+stdin의 JSON(기록 파일 길 · 마지막 말 · 작업 폴더)을 읽어, 셋이 다 참일 때 막으며(block) 점검 귀띔 글을 낸다:
 이미 한 번 끼어든 뒤가 아니고 · 마지막 말에 점검 보고 줄이 없고 · 이번 차례(마지막 사용자 말, 또는 점검 줄로 끝낸 뒤 온 알림 줄 뒤)에
 프로젝트 폴더(환경 변수 CLAUDE_PROJECT_DIR, 없으면 작업 폴더) 안의 파일을 고치기 도구로 고쳤거나, 명령·맡김 도구를 쓴 뒤
 그 폴더 안 파일의 고친 시각이 이번 차례의 시작보다 새로울 때(숨김 이름·빌드 폴더 따위는 거르고, 파일이 많거나 느리면 보지 않고 조용하다).
+남긴 결과 한 줄도 한 번 귀띔한다 — 이미 끼어든 뒤가 아니고 · 이번 차례(기준 줄 뒤 · 알림 줄이 끼지 않음)에 `results.py add`·`answer`나 `doctor.py`·`grow.py`를 부른 명령도 `devkit:result`·`devkit:doctor` 스킬 부름도 백그라운드로 건 도구도 없고 · 계획 모드가 아니고 · 세는 도구 쓰임이 둘 이상일 때(맡김 도구 하나는 둘로 센다). 결과물이 남는 일인지는 가르지 않는다(귀띔을 읽은 AI가 가른다). 둘 다 참이면 한 번의 막음에 함께 싣는다. 환경 변수 DEVKIT_RESULT_NUDGE가 off면 이 귀띔만 하지 않는다.
 기록 파일은 읽기만 하고(파일을 만들지 않는다) 하위 프로세스를 부르지 않는다. 고장 나면 아무것도 찍지 않고 0으로 끝난다(끝내기를 막지 않는다).
 """
 import sys
@@ -35,6 +36,25 @@ REASON = ("이번에 파일을 고쳤다. 끝 보고를 하기 전에 `devkit:ch
           + " · ".join(STEPS) + "\n"
           "이미 했으면 `" + MARK + "` 줄로 그렇게 적고 끝낸다.\n"
           "사용자의 답을 기다리는 중이면 아무것도 더 하지 말고 그대로 멈춘다.")
+WAIT = REASON.splitlines()[-1]
+RESULT_DO = ("이 부탁이 결과물이 남는 일(코드 · 글 · 조사 · 설계)이었으면 `devkit:result`를 읽고 그 글대로 줄을 적고 한마디를 묻는다"
+             " — 파일이 남지 않아도 둘 이상의 파일 · 자료를 읽어 정리한 답이면 조사다.")
+RESULT_NOT = "잡담 · 파일이나 자료 하나만 보고 답한 물음 · 명령을 대신 돌려 결과만 전한 일이었거나 이 부탁에서 이미 적었으면 "
+RESULT_KEEP = "어느 쪽이든 다시 답하는 글에 앞 끝 보고의 `" + MARK + "` 줄을 한 줄로 다시 적는다."
+RESULT_REASON = RESULT_DO + "\n" + RESULT_NOT + "아무것도 더 하지 말고 그대로 끝낸다." + "\n" + WAIT
+RESULT_MARKED_REASON = RESULT_DO + "\n" + RESULT_NOT + "결과 줄은 적지 않는다." + "\n" + RESULT_KEEP + "\n" + WAIT
+BOTH_REASON = ("\n".join(REASON.splitlines()[:-1]) + "\n" + RESULT_DO + "\n" + RESULT_NOT + "결과 줄은 적지 않는다." + "\n" + WAIT)
+
+RESULT_MIN = 2                                        # 세는 도구 쓰임이 이만큼 이상이면 귀띔한다 (046의 첫 건너뜀이 2번)
+NOT_WORK = ("Skill", "AskUserQuestion", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
+            "EnterPlanMode", "ExitPlanMode", "ToolSearch", "SendUserFile", "SendMessage", "ScheduleWakeup",
+            "ReadNotifications", "ListAgents", "Monitor", "TaskOutput", "BashOutput", "KillShell", "TaskStop")   # 세지 않는 도구 — 안내 읽기 · 묻기 · 할 일 목록 · 계획 모드 · 살핌 · 알림
+QUIET_SKILLS = ("devkit:result", "devkit:doctor")
+QUIET_SCRIPTS = ("doctor.py", "grow.py")
+RESULT_SCRIPT = "results.py"
+RESULT_WRITES = ("add", "answer")
+NUDGE_ENV = "DEVKIT_RESULT_NUDGE"
+TRIM = "'\"`;&|()<>,[]{}"
 
 
 def read_tail(path, size=None):
@@ -306,12 +326,93 @@ def should_speak(data):
     return changed_since(root, since)
 
 
+def tool_uses(obj):
+    if not isinstance(obj, dict) or not _plain(obj, "assistant"):
+        return []
+    msg = obj.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    out = []
+    for b in content if isinstance(content, list) else []:
+        if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("name"), str):
+            inp = b.get("input")
+            out.append((b["name"], inp if isinstance(inp, dict) else {}))
+    return out
+
+
+def script_tokens(cmd):
+    return [t.strip(TRIM).rsplit("/", 1)[-1] for t in cmd.replace("\\", "/").split()]
+
+
+def quiets_result(name, inp):
+    s = inp.get("skill")
+    if name == "Skill" and isinstance(s, str) and s in QUIET_SKILLS:
+        return True
+    cmd = inp.get("command")
+    if not isinstance(cmd, str):
+        return False
+    toks = script_tokens(cmd)
+    for i, t in enumerate(toks):
+        if t in QUIET_SCRIPTS:
+            return True
+        if t == RESULT_SCRIPT and i + 1 < len(toks) and toks[i + 1] in RESULT_WRITES:
+            return True
+    return False
+
+
+def should_nudge_result(data):
+    if os.environ.get(NUDGE_ENV, "").strip().lower() == "off":
+        return False
+    if data.get("stop_hook_active") is not False or data.get("permission_mode") == "plan":
+        return False
+    last, cwd, tx = data.get("last_assistant_message"), data.get("cwd"), data.get("transcript_path")
+    if not isinstance(last, str) or not isinstance(cwd, str) or not cwd or not isinstance(tx, str) or not tx:
+        return False
+    if not os.path.isfile(tx):
+        return False
+    try:
+        lines = read_tail(tx)
+    except (OSError, ValueError):
+        return False
+    b = base_index(lines)
+    if b is None or is_notification(lines[b]):
+        return False
+    n = 0
+    for o in lines[b + 1:]:
+        if is_notification(o):
+            return False
+        for name, inp in tool_uses(o):
+            if inp.get("run_in_background") is True or quiets_result(name, inp):
+                return False
+            if name not in NOT_WORK:
+                n += RESULT_MIN if name in AGENT_TOOLS else 1
+    return n >= RESULT_MIN
+
+
+def pick_reason(check, result, marked):
+    if check and result:
+        return BOTH_REASON
+    if check:
+        return REASON
+    if result:
+        return RESULT_MARKED_REASON if marked else RESULT_REASON
+    return None
+
+
 def main():
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
-        if not isinstance(data, dict) or not should_speak(data):
+        if not isinstance(data, dict):
             return 0
-        out = json.dumps({"decision": "block", "reason": REASON}) + "\n"
+        check = should_speak(data)
+        try:
+            result = should_nudge_result(data)
+        except Exception:                     # 결과 쪽이 고장 나도 점검 귀띔은 고치기 전 그대로 나간다
+            result = False
+        last = data.get("last_assistant_message")
+        reason = pick_reason(check, result, isinstance(last, str) and MARK in last)
+        if reason is None:
+            return 0
+        out = json.dumps({"decision": "block", "reason": reason}) + "\n"
         sys.stdout.buffer.write(out.encode("ascii"))
         sys.stdout.buffer.flush()
     except Exception:                         # 고장 나면 조용히 끝낸다 — 끝내기를 막지 않는다
