@@ -122,7 +122,7 @@ def open_regular(path):
     """보통 파일만 바이트로 연다(심볼릭 링크는 따라간다). 보통 파일이 아니면(FIFO · 폴더 …) 닫고 OSError — FIFO를 열다 끝없이 기다리지 않는다.
 
     없는 파일은 FileNotFoundError 그대로 올라간다. `stat` 모듈 없이 `st_mode & 0o170000 == 0o100000`로 본다."""
-    fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     try:
         if os.fstat(fd).st_mode & 0o170000 != 0o100000:
             raise OSError("not a regular file")
@@ -164,7 +164,7 @@ def enabled(plugin, cfg, project):
 
 
 def reaches(rec, project):
-    """이 기록이 이 프로젝트에 닿는가. user는 늘, project·local은 projectPath가 프로젝트와 같거나 그 윗폴더일 때."""
+    """이 기록이 이 프로젝트에 닿는가. user는 늘, project·local은 projectPath가 프로젝트와 같거나 그 윗폴더일 때. 기록 자리 아래의 제 git 저장소인 하위 폴더는 넘지 않는다."""
     try:
         scope = rec.get("scope")
         if scope == "user":
@@ -180,7 +180,7 @@ def reaches(rec, project):
         if not (b == a or b.startswith(stem)):
             return False
         top = git_top(b)                                       # 기록 자리 아래의 제 git 저장소는 넘지 않는다(F12)
-        if top is not None and str(top).startswith(stem):
+        if top is not None and str(top) != a and str(top).startswith(stem):
             return False
         return True
     except Exception:

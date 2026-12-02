@@ -998,6 +998,17 @@ def test_reaches_stops_at_own_git(tmp_path):
     assert c.reaches({"scope": "user"}, own) is True
 
 
+def test_reaches_record_at_root(tmp_path, monkeypatch):
+    # 기록 자리가 뿌리(`/`)여도 stem이 `/`라 프로젝트 맨 위가 기록 자리 자체이면 「안 닿음」이 되면 안 된다(진짜 `/`에 아무것도 만들지 않는다)
+    c = load_conduct()
+    proj = tmp_path / "p"; proj.mkdir()
+    rec = {"scope": "project", "projectPath": "/"}
+    monkeypatch.setattr(c, "git_top", lambda p: Path("/"))
+    assert c.reaches(rec, proj) is True
+    monkeypatch.setattr(c, "git_top", lambda p: Path("/inner"))
+    assert c.reaches(rec, proj) is False        # 기록 자리 아래의 제 git 저장소는 여전히 넘지 않는다
+
+
 def test_hook_tool_line_stops_at_own_git(tmp_path):
     # 바깥 저장소 맨 위에 깐 도구: 제 .git 없는 하위 폴더에는 실리고, 제 git 저장소인 하위 폴더에는 「다른 폴더에만 깔림」
     w = fake_world(tmp_path)
@@ -1070,16 +1081,45 @@ def test_open_regular_unit(tmp_path):
     ln = tmp_path / "ln"; ln.symlink_to(f)
     with c.open_regular(ln) as h:
         assert h.read() == b"ab"
-    fifo = tmp_path / "fifo"; os.mkfifo(str(fifo))
-    t0 = time.monotonic()
-    with pytest.raises(OSError):
-        c.open_regular(fifo)
     with pytest.raises(OSError):
         c.open_regular(tmp_path)
     with pytest.raises(FileNotFoundError):
         c.open_regular(tmp_path / "none")
-    assert c.read_json(fifo) == ("bad", None) and c.read_json(tmp_path / "none") == ("none", None)
-    assert time.monotonic() - t0 < 5
+    assert c.read_json(tmp_path / "none") == ("none", None)
+    # FIFO는 하위 프로세스에서 연다 — 구현이 `open`으로 돌아가면 열다 멈추고, 시간 넘김으로 떨어진다(이 프로세스가 멈추지 않는다)
+    fifo = tmp_path / "fifo"; os.mkfifo(str(fifo))
+    code = ("import importlib.util, sys\n"
+            "s = importlib.util.spec_from_file_location('conduct_sub', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            "try:\n"
+            "    m.open_regular(sys.argv[2])\n"
+            "except OSError:\n"
+            "    pass\n"
+            "else:\n"
+            "    sys.exit(3)\n"
+            "sys.exit(0 if m.read_json(sys.argv[2]) == ('bad', None) else 4)\n")
+    r = subprocess.run([sys.executable, "-B", "-c", code, str(CONDUCT), str(fifo)], capture_output=True, text=True, timeout=20)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_open_regular_binary_flag(tmp_path, monkeypatch):
+    # Windows의 os.open은 기본이 텍스트 모드라 CRLF · 0x1A에서 바이트가 달라진다 — O_BINARY가 있으면 flags에 넣는다
+    c = load_conduct()
+    f = tmp_path / "f"; f.write_bytes(b"a\r\nb\x1a")
+    fake_bit = 0x40000000
+    seen = []
+    real_open = os.open
+
+    def spy(path, flags, *a, **kw):
+        seen.append(flags)
+        return real_open(path, flags & ~fake_bit, *a, **kw)
+
+    monkeypatch.setattr(os, "O_BINARY", fake_bit, raising=False)
+    monkeypatch.setattr(os, "open", spy)
+    with c.open_regular(f) as h:
+        assert h.read() == b"a\r\nb\x1a"
+    monkeypatch.undo()
+    assert len(seen) == 1 and seen[0] & fake_bit
 
 
 @needs_fifo
