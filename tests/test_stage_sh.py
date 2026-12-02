@@ -558,6 +558,39 @@ def test_unseal_without_modes_file_gives_700(roots):
     assert [oct((S / n).stat().st_mode & 0o777) for n in ("sealed", "walk")] == ["0o700", "0o700"]
 
 
+@pytest.mark.parametrize("sub", ["seal", "unseal"])
+def test_standalone_seal_unseal_stop_9_when_root_missing(roots, sub):
+    home, S, X = roots                                                  # S는 만들지 않는다(HOME이 엉뚱해 뿌리가 없는 자리로 풀린 꼴)
+    rc, out = sh([sub], home, env_of(S, X))
+    assert rc == 9, out
+    assert "무대 뿌리 폴더가 없음(%s) — %s 안 함" % (S, sub) in out, out
+    assert "STAGE_S · STAGE_X로 뿌리를 줄 것" in out, out
+    assert not S.exists() and not X.exists()                            # 없는 뿌리 아래 out 따위를 만들지 않는다
+
+
+@pytest.mark.parametrize("sub", ["seal", "unseal"])
+def test_standalone_seal_unseal_stop_9_when_nothing_to_seal(roots, sub):
+    home, S, X = roots
+    (S / "out").mkdir(parents=True)                                     # 빗나간 seal이 남긴 꼴: 뿌리와 out만 있고 봉하는 폴더는 없다
+    rc, out = sh([sub], home, env_of(S, X))
+    assert rc == 9, out
+    assert "무대 뿌리(%s)에 봉하는 폴더가 하나도 없음 — %s 안 함" % (S, sub) in out, out
+    assert "STAGE_S · STAGE_X로 뿌리를 줄 것" in out, out
+    assert [p.name for p in S.iterdir()] == ["out"] and not list((S / "out").iterdir())
+
+
+def test_standalone_seal_unseal_ok_with_only_a_try_dir(roots):
+    home, S, X = roots
+    (S / "try-impl").mkdir(parents=True)                                # 목록의 폴더는 없고 try-* 하나만 있어도 봉하는 폴더가 있는 것이다
+    env = env_of(S, X)
+    rc, out = sh(["seal"], home, env)
+    assert rc == 0, out
+    assert oct((S / "try-impl").stat().st_mode & 0o777) == "0o0"
+    rc, out = sh(["unseal"], home, env)
+    assert rc == 0, out
+    assert oct((S / "try-impl").stat().st_mode & 0o777) != "0o0"
+
+
 def test_kitsha_subcommand(tmp_path):
     d = tmp_path / "k"
     (d / "sub").mkdir(parents=True)

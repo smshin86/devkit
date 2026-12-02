@@ -5,7 +5,7 @@
 # 따로 부르기: stage.sh seal · stage.sh unseal(봉한 뿌리의 아래 폴더 chmod) · stage.sh kitsha [폴더](꾸러미 트리 sha).
 # 뿌리: S(봉한 뿌리 — STAGE_S, 기본 $HOME/zzz-devkit-stage) · X(AI가 보는 뿌리 — STAGE_X, 기본 $HOME/zzz-w).
 # 돈은 S/out/stage.cost(x 실행은 stage-x.cost · w·y 실행은 stage-y.cost · m·n 실행은 stage-n.cost) 한 줄씩 스스로 적는다. 세는 것은 stage.py가 한다. 끝 값 표는 계획 5-8절과 19절.
-# 잠금: stage.sh <run> …은 stage-locked.sh가 내보내는 STAGE_LOCKED=<S>/run.lock 표시가 없으면 9. seal·unseal은 그 잠금의 flock이 잡혀 있으면(도는 실행) 9.
+# 잠금: stage.sh <run> …은 stage-locked.sh가 내보내는 STAGE_LOCKED=<S>/run.lock 표시가 없으면 9. seal·unseal은 그 잠금의 flock이 잡혀 있으면(도는 실행) 9. 뿌리 S 폴더가 없거나 그 아래 봉하는 폴더가 하나도 없으면(HOME이 다른 환경 따위) 아무것도 만들지 않고 9.
 # 봉하기는 첫 턴 앞에 한 번, 풀기는 둘째 턴 뒤(또는 둘째 턴을 안 보내기로 한 뒤)에 한 번뿐이다 — 사이에 풀지 않는다. 풀기 전에 남은 프로세스(cwd가 사본 아래이거나 환경에 이번 TMPDIR 표시가 든 것)를 끄고, 그래도 남으면 안 풀고 17.
 # 장부(S/out/stage.cost · stage-x.cost · stage-y.cost · stage-n.cost)는 S/out-done/<이름>.mirror에 한 줄씩 따로 적는다(턴 동안은 out-done이 봉해져 있어 풀린 뒤에 적음) — 시작할 때 둘이 다르면 4. 통제 파일 이상으로 4가 되면 S/out-done/STOP을 남기고, 그 표시가 있으면 다음 실행은 4(사람이 보고 지운다).
 # 환경 변수: STAGE_CUM=0|1(z 아닌 실행에 꼭 — 둘째 턴 돈 값이 누적이면 1, z 실행은 받은 값을 .check cost_raw1·cost_raw2에 적고 누적 여부를 모른 채 둘째 턴 값을 그대로 장부에 적음) · STAGE_OVER12=yes(합이 알림 선 이상일 때 시작 허락) · STAGE_CLAUDE(실행 파일 절대 경로 — 시험용) · STAGE_TASKS(tasks.json 길 — 시험용).
@@ -121,13 +121,23 @@ standalone_guard() {
   echo "pid를 눈으로 확인하고 kill <pid>로 끈 뒤(이름으로 죽이지 말 것) 다시"
   exit 9
 }
+# 따로 부르는 seal·unseal 앞 검사: 뿌리에 봉하는 폴더(SEALED · try-*)가 하나도 없으면 9 — 엉뚱한 뿌리에서 아무것도 안 하고 0으로 끝나지 않게
+standalone_any() {
+  local n d
+  for n in "${SEALED[@]}"; do d=${S:?}/$n; [ -d "$d" ] && [ ! -L "$d" ] && return 0; done
+  for d in "${S:?}"/try-*; do [ -d "$d" ] && [ ! -L "$d" ] && return 0; done
+  echo "무대 뿌리($S)에 봉하는 폴더가 하나도 없음 — $1 안 함. HOME이 다른 환경(sudo · env -i 따위)이면 STAGE_S · STAGE_X로 뿌리를 줄 것"
+  exit 9
+}
 
 case "${1-}" in
   seal|unseal)
     [ $# -eq 1 ] || { echo "인자 틀림: $1 은 인자 없이"; exit 9; }
+    [ -d "$S" ] || { echo "무대 뿌리 폴더가 없음($S) — $1 안 함. HOME이 다른 환경(sudo · env -i 따위)이면 STAGE_S · STAGE_X로 뿌리를 줄 것"; exit 9; }
     if [ -d "$S/run.lock" ]; then
       exec 9< "$S/run.lock" && { flock -n 9 || { echo "도는 실행이 있음($S/run.lock 의 flock이 잡혀 있음) — $1 안 함"; exit 9; }; }
     fi
+    standalone_any "$1"
     [ "$1" = unseal ] && standalone_guard
     "${1}_all"; exit 0 ;;
   kitsha)
