@@ -1179,5 +1179,22 @@ def test_conduct_md_result_tail():
     lines = t.splitlines()
     assert lines[-2:] == RESULT_TAIL
     assert len(lines) == 25 and len(t) <= 6000
-    assert t.count("devkit:result") == 2
+    assert t.count("devkit:result") == 3      # 꼬리 두 줄 + 5번 줄의 부르는 방식 칸(046)
     assert t.count("\n- 결과물이 남는 일") == 1
+
+
+# ---------- 046 ----------
+
+ROW5 = ("| 5 | 그 밖 — 작은 일(원인이 보이는 버그 고치기 포함) | devkit 한 장 | "
+        "남의 도구는 부르지 않는다 · devkit 스킬은 표 아래 줄대로 부른다(끝에는 `devkit:check` · `devkit:result`) | — | — |")
+
+
+def test_conduct_md_row5_names_end_skills():
+    # 「도구를 부르지 않는다」가 devkit의 끝 스킬까지 막는 말로 읽혀 가벼운 조사 일에서 줄 적기 · 묻기를 건너뛰었다(046)
+    t = CONDUCT_MD.read_text(encoding="utf-8")
+    rows = [l for l in t.splitlines() if l.startswith("| 5 |")]
+    assert rows == [ROW5]
+    cells = rows[0].split(" | ")                                           # 상수가 아니라 파일의 줄을 쪼갠다
+    assert len(cells) == 6 and cells[4] == "—" and cells[5] == "— |"      # 도구 칸 · 없거나 깨졌을 때 칸은 그대로
+    assert "|" not in cells[3]                                             # doctor의 _table_ids는 `|`로 쪼갠다
+    assert "| 도구를 부르지 않는다 |" not in t

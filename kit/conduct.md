@@ -14,7 +14,7 @@
 | 2 | 재현이 필요한 버그·성능·화면 똑같이 맞추기·밤새 돌리기·PR 머지까지 돌보기 | pstack의 해당 절차 | 아래 「이 PC의 도구」에 적힌 절차 파일 가운데 그 상황의 것을 Read해 따른다(Skill로는 잠겨 있다) | `pstack` | 한 장 + `devkit:check` |
 | 3 | 무엇을 만들지 갈리는 부탁(요구가 흐릿하다) | 맷포콕 `grilling` — 답이 모이면 이 표를 다시 본다 | Skill `mattpocock-skills:grilling`. 용어가 걸리면 이어서 Skill `mattpocock-skills:domain-modeling`(`grill-with-docs`는 부를 수 없게 잠겨 있다) | `mattpocock-skills` | `devkit:start`의 「묻는 법」 |
 | 4 | 한 장의 문에는 안 걸리지만 effort-router의 발동 조건에 걸리는 기능 추가·리팩터링(중간 크기 기능) | effort-router의 티어 차례(계획 → 검토 → 구현 → 리뷰) | 그 표의 역할 일꾼을 띄운다. effort-router 글은 `## 1. 티어 판정`과 `## 2. 라우팅 테이블` 두 절만 읽는다 | `effort-router` | 한 장 + `devkit:check` |
-| 5 | 그 밖 — 작은 일(원인이 보이는 버그 고치기 포함) | devkit 한 장 | 도구를 부르지 않는다 | — | — |
+| 5 | 그 밖 — 작은 일(원인이 보이는 버그 고치기 포함) | devkit 한 장 | 남의 도구는 부르지 않는다 · devkit 스킬은 표 아래 줄대로 부른다(끝에는 `devkit:check` · `devkit:result`) | — | — |
 
 - 어느 줄에서나: 기존 코드 살피기와 화면 표는 `devkit:find`, 끝은 `devkit:check`와 끝내기 전 점검.
 - 2번 줄은 값이 든다(같은 버그에 약 두 배) — 그래서 「재현이 필요한」 것만 2번 줄이다.
