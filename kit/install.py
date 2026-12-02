@@ -26,9 +26,16 @@ SCOPE_TEXT = {"local": "이 폴더의 프로젝트에만 · 나만", "project": 
 
 
 def parse_args(args):
-    """(mode, scope) 또는 None. mode는 "install" | "note" | "remove". --scope와 값은 두 낱말, 앞뒤 어디든, 기본 local."""
+    """(mode, scope, whole) 또는 None. mode는 "install" | "note" | "remove". --scope와 값은 두 낱말, 앞뒤 어디든, 기본 local.
+    --whole-repo는 값을 받지 않고 자리 상관없이 정확히 한 번만 — 두 번 이상이면 None."""
     rest = list(args)
     scope = "local"
+    whole = False
+    if "--whole-repo" in rest:
+        if rest.count("--whole-repo") != 1:
+            return None
+        rest.remove("--whole-repo")
+        whole = True
     if "--scope" in rest:
         i = rest.index("--scope")
         if rest.count("--scope") != 1 or i + 1 >= len(rest) or rest[i + 1] not in SCOPES:
@@ -37,7 +44,7 @@ def parse_args(args):
         del rest[i:i + 2]
     modes = {(): "install", ("--codex-note",): "note", ("--remove",): "remove"}
     mode = modes.get(tuple(rest))
-    return None if mode is None else (mode, scope)
+    return None if mode is None else (mode, scope, whole)
 
 
 def claude_remove(scope):
@@ -54,6 +61,28 @@ def claude_install(scope):
 
 def home_dir():
     return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def _tilde(p):
+    """홈(realpath) 아래 길이면 ~ 로 줄여 찍는다. 아니면 그대로."""
+    p = str(p)
+    home = os.path.realpath(home_dir()).rstrip(os.sep)
+    if p.startswith(home + os.sep):
+        return "~" + p[len(home):]
+    return p
+
+
+def _load_conduct():
+    """scripts/conduct.py를 들여온 모듈. 못 들여오면(어떤 Exception이든) None. 바이트코드 폴더를 만들지 않는다."""
+    sys.dont_write_bytecode = True
+    scripts = str(Path(HERE) / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    try:
+        import conduct
+        return conduct
+    except Exception:
+        return None
 
 
 def where_written(scope):
@@ -151,13 +180,43 @@ def main(argv=None):
     if parsed is None:
         print(__doc__)
         return 1
-    mode, scope = parsed
+    mode, scope, whole = parsed
     remove_only = mode == "remove"
     want_note = mode == "note"
-    if not remove_only and scope != "user" and os.path.realpath(os.getcwd()) == os.path.realpath(home_dir()):
-        # 홈에서 프로젝트 범위로 깔면 PC 전체가 켜지는 것과 같다
-        print("홈 폴더에서는 프로젝트 범위로 깔지 않습니다 — 프로젝트 폴더에서 치세요.")
+    c = _load_conduct()
+    if c is None and not remove_only:
+        print(f"{Path(HERE) / 'scripts' / 'conduct.py'} 를 읽지 못해 깔지 않았습니다. devkit 폴더를 다시 받아 주세요.")
         return 1
+    cwd = os.path.realpath(os.getcwd())
+    top = c.git_top(cwd) if c else None
+    base = str(top) if top else cwd
+    if not remove_only and scope != "user":
+        if c.home_or_above(cwd, home_dir()):
+            # 홈에서 프로젝트 범위로 깔면 PC 전체가 켜지는 것과 같다
+            print("홈 폴더에서는 프로젝트 범위로 깔지 않습니다 — 프로젝트 폴더에서 치세요.")
+            return 1
+        if c.home_or_above(base, home_dir()):
+            # 홈이 git 저장소인 PC — 설정이 홈의 .claude/ 에 적힌다
+            print("\n".join(["홈 폴더가 git 저장소라 깔지 않았습니다.",
+                             f"지금 폴더: {_tilde(cwd)}",
+                             "여기서 깔면 설정이 홈 폴더의 .claude/ 에 적혀 이 PC의 다른 프로젝트에서 연 대화에도 devkit이 켜집니다.",
+                             "이 폴더에서만 쓰려면: 이 폴더가 제 git 저장소여야 합니다.",
+                             "PC 전체에 켜려면: --scope user 로 칩니다."]))
+            return 1
+        if top and base != cwd and not whole:
+            name = "settings.json" if scope == "project" else "settings.local.json"
+            lines = ["이 폴더는 더 큰 git 저장소의 하위 폴더라 깔지 않았습니다.",
+                     f"지금 폴더: {_tilde(cwd)}",
+                     f"git 저장소 맨 위: {_tilde(base)}",
+                     f"여기서 깔면 설정이 {_tilde(base)}/.claude/{name} 에 적히고, 그 저장소 아래 다른 프로젝트 폴더에서 연 대화에도 devkit이 켜집니다(제 git 저장소인 하위 폴더는 빼고)."]
+            if scope == "project":
+                lines.append("그 설정 파일은 저장소에 올라가므로 함께 쓰는 사람에게도 켜집니다.")
+            lines += ["이 폴더에서만 쓰려면: 이 폴더가 제 git 저장소여야 합니다. 바깥 저장소가 이 폴더의 파일을 이미 올려 두었다면 여기서 git init 을 하지 마세요(저장소가 겹칩니다) — 그때는 아래 길뿐입니다.",
+                      "저장소 전체에 켜는 줄 알고 깔려면: 같은 명령에 --whole-repo 를 붙여 다시 칩니다.",
+                      "어느 길로 갈지는 사람이 고릅니다 — AI 도구가 이 글을 받았다면 --whole-repo 를 스스로 붙이지 말고 이 글을 사용자에게 그대로 보입니다.",
+                      "앞 판으로 이 폴더에서 이미 깔았다면 그 설치는 그대로 켜져 있습니다 — 끄려면 이 폴더에서 같은 범위로 --remove 를 칩니다."]
+            print("\n".join(lines))
+            return 1
     failed = False
     if not remove_only and not RULES.is_file():
         # 규칙 한 장이 없으면 깔아도 대화 시작 때 아무것도 읽히지 않는다 — 깔았다고 말하지 않는다

@@ -1,6 +1,7 @@
 import ast
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -40,8 +41,12 @@ def make_env(tmp_path, tools=("claude", "codex"), rc=0):
     return e
 
 
-def inst(*args, env, script=SCRIPT):
-    return subprocess.run([sys.executable, str(script), *args], env=env, stdin=subprocess.DEVNULL,
+def inst(*args, env, script=SCRIPT, cwd=None):
+    """cwd를 안 주면 make_env의 임시 폴더 옆 work/(git이 아닌 폴더)에서 돌린다 — pytest를 어디서 돌려도 018 멈춤에 걸리지 않는다."""
+    if cwd is None:
+        cwd = Path(env["HOME"]).parent / "work"
+        cwd.mkdir(exist_ok=True)
+    return subprocess.run([sys.executable, str(script), *args], env=env, stdin=subprocess.DEVNULL, cwd=str(cwd),
                           capture_output=True, text=True, encoding="utf-8", timeout=60)
 
 
@@ -488,3 +493,169 @@ def test_glossary_conductor_words():
         assert lines[idx[0] + 1].strip(), word
         assert any(x.startswith("_Avoid_:") for x in lines[idx[0] + 2:idx[0] + 4]), word
         assert finish < idx[0] < recap, word
+
+
+# ---------- 0.10.1 T5 ----------
+
+def _head(d):
+    (d / ".git").mkdir(parents=True, exist_ok=True)
+    (d / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+
+def _rp(p):
+    return os.path.realpath(str(p))
+
+
+def sub_world(tmp_path, under_home=False):
+    e = make_env(tmp_path)
+    base = Path(e["HOME"]) if under_home else tmp_path
+    top = base / "big"; _head(top)
+    sub = top / "a" / "b"; sub.mkdir(parents=True)
+    return e, top, sub
+
+
+def stop_lines(top_text, sub_text, scope):
+    name = "settings.json" if scope == "project" else "settings.local.json"
+    lines = ["이 폴더는 더 큰 git 저장소의 하위 폴더라 깔지 않았습니다.",
+             "지금 폴더: " + sub_text,
+             "git 저장소 맨 위: " + top_text,
+             "여기서 깔면 설정이 %s/.claude/%s 에 적히고, 그 저장소 아래 다른 프로젝트 폴더에서 연 대화에도 devkit이 켜집니다(제 git 저장소인 하위 폴더는 빼고)." % (top_text, name)]
+    if scope == "project":
+        lines.append("그 설정 파일은 저장소에 올라가므로 함께 쓰는 사람에게도 켜집니다.")
+    lines += ["이 폴더에서만 쓰려면: 이 폴더가 제 git 저장소여야 합니다. 바깥 저장소가 이 폴더의 파일을 이미 올려 두었다면 여기서 git init 을 하지 마세요(저장소가 겹칩니다) — 그때는 아래 길뿐입니다.",
+              "저장소 전체에 켜는 줄 알고 깔려면: 같은 명령에 --whole-repo 를 붙여 다시 칩니다.",
+              "어느 길로 갈지는 사람이 고릅니다 — AI 도구가 이 글을 받았다면 --whole-repo 를 스스로 붙이지 말고 이 글을 사용자에게 그대로 보입니다.",
+              "앞 판으로 이 폴더에서 이미 깔았다면 그 설치는 그대로 켜져 있습니다 — 끄려면 이 폴더에서 같은 범위로 --remove 를 칩니다."]
+    return lines
+
+
+HOME_REPO_LINES = ["홈 폴더가 git 저장소라 깔지 않았습니다.",
+                   "지금 폴더: ~/p",
+                   "여기서 깔면 설정이 홈 폴더의 .claude/ 에 적혀 이 PC의 다른 프로젝트에서 연 대화에도 devkit이 켜집니다.",
+                   "이 폴더에서만 쓰려면: 이 폴더가 제 git 저장소여야 합니다.",
+                   "PC 전체에 켜려면: --scope user 로 칩니다."]
+
+
+@pytest.mark.parametrize("scope", ["local", "project"])
+def test_subfolder_stops(tmp_path, scope):
+    e, top, sub = sub_world(tmp_path)
+    r = inst("--scope", scope, env=e, cwd=sub)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines() == stop_lines(_rp(top), _rp(sub), scope)
+    assert not (tmp_path / "log").exists()                   # 가짜 claude · codex가 한 번도 불리지 않음
+
+
+def test_subfolder_stops_under_home_tilde(tmp_path):
+    e, top, sub = sub_world(tmp_path, under_home=True)
+    r = inst(env=e, cwd=sub)
+    assert r.returncode == 1
+    assert r.stdout.splitlines() == stop_lines("~/big", "~/big/a/b", "local")
+
+
+def test_subfolder_stops_codex_note(tmp_path):
+    e, top, sub = sub_world(tmp_path)
+    agents_path(tmp_path).parent.mkdir(parents=True)
+    agents_path(tmp_path).write_bytes(b"mine\n")
+    r = inst("--codex-note", env=e, cwd=sub)
+    assert r.returncode == 1
+    assert r.stdout.splitlines() == stop_lines(_rp(top), _rp(sub), "local")
+    assert agents_path(tmp_path).read_bytes() == b"mine\n" and not (tmp_path / "log").exists()
+
+
+@pytest.mark.parametrize("args", [["--whole-repo"], ["--scope", "project", "--whole-repo"], ["--whole-repo", "--scope", "project"]])
+def test_whole_repo_installs(tmp_path, args):
+    e, top, sub = sub_world(tmp_path)
+    r = inst(*args, env=e, cwd=sub)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(log_lines(tmp_path)) == 3
+
+
+def test_own_git_subfolder_installs(tmp_path):
+    e, top, sub = sub_world(tmp_path)
+    own = top / "own"; _head(own)
+    r = inst(env=e, cwd=own)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(log_lines(tmp_path)) == 3
+
+
+def test_empty_git_dir_is_not_a_repo(tmp_path):
+    e, top, sub = sub_world(tmp_path)
+    (sub / ".git").mkdir()
+    r = inst(env=e, cwd=sub)
+    assert r.returncode == 1 and r.stdout.splitlines()[2] == "git 저장소 맨 위: " + _rp(top)
+
+
+def test_subfolder_remove_not_stopped(tmp_path):
+    e, top, sub = sub_world(tmp_path)
+    r = inst("--remove", env=e, cwd=sub)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log_lines(tmp_path) == ["claude plugin uninstall devkit@devkit --scope local"]
+
+
+@pytest.mark.parametrize("args", [[], ["--whole-repo"], ["--codex-note"], ["--scope", "project", "--whole-repo"]])
+def test_home_repo_refused(tmp_path, args):
+    e = make_env(tmp_path)
+    home = Path(e["HOME"]); _head(home)
+    proj = home / "p"; proj.mkdir()
+    r = inst(*args, env=e, cwd=proj)
+    assert r.returncode == 1
+    assert r.stdout.splitlines() == HOME_REPO_LINES
+    assert not (tmp_path / "log").exists() and not agents_path(tmp_path).exists()
+
+
+def test_install_above_home_refused(tmp_path):
+    e = make_env(tmp_path)
+    Path(e["HOME"]).mkdir()
+    r = inst(env=e, cwd=tmp_path)                            # 홈의 윗폴더(git이 아님)
+    assert r.returncode == 1 and "홈 폴더에서는" in r.stdout
+    assert not (tmp_path / "log").exists()
+
+
+def test_user_scope_in_subfolder_installs(tmp_path):
+    e, top, sub = sub_world(tmp_path)
+    r = inst("--scope", "user", env=e, cwd=sub)
+    assert r.returncode == 0 and len(log_lines(tmp_path)) == 3
+
+
+def test_parse_args_whole_repo():
+    assert install.parse_args([]) == ("install", "local", False)
+    assert install.parse_args(["--whole-repo"]) == ("install", "local", True)
+    assert install.parse_args(["--scope", "project", "--codex-note", "--whole-repo"]) == ("note", "project", True)
+    assert install.parse_args(["--whole-repo", "--remove"]) == ("remove", "local", True)
+    for bad in (["--whole-repo", "--whole-repo"], ["--whole-repo=x"], ["--whole-repo", "x"]):
+        assert install.parse_args(bad) is None, bad
+
+
+@pytest.mark.parametrize("args,rc", [([], 1), (["--remove"], 0)])
+def test_missing_conduct(tmp_path, args, rc):
+    k = tmp_path / "k"
+    shutil.copytree(str(KIT), str(k), ignore=shutil.ignore_patterns("__pycache__"))
+    (k / "scripts" / "conduct.py").unlink()
+    r = inst(*args, env=make_env(tmp_path), script=k / "install.py")
+    assert r.returncode == rc, r.stdout + r.stderr
+    if rc:
+        assert r.stdout.splitlines() == ["%s/scripts/conduct.py 를 읽지 못해 깔지 않았습니다. devkit 폴더를 다시 받아 주세요." % k.resolve()]
+        assert not (tmp_path / "log").exists()
+
+
+def test_install_writes_no_pycache(tmp_path):
+    k = tmp_path / "k"
+    shutil.copytree(str(KIT), str(k), ignore=shutil.ignore_patterns("__pycache__"))
+    r = inst(env=make_env(tmp_path), script=k / "install.py")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (k / "scripts" / "__pycache__").exists()
+
+
+def test_default_cwd_is_not_git(tmp_path):
+    e = make_env(tmp_path)
+    work = Path(e["HOME"]).parent / "work"; work.mkdir()
+    spec = importlib.util.spec_from_file_location("conduct_for_install_test", str(KIT / "scripts" / "conduct.py"))
+    saved = list(sys.path); had = "doctor" in sys.modules
+    try:
+        c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+    finally:
+        sys.path[:] = saved
+        if not had:
+            sys.modules.pop("doctor", None)
+    if c.git_top(work) is not None:
+        pytest.skip("임시 폴더가 git 저장소 안 — 이 PC에서는 018 발판을 볼 수 없다")
