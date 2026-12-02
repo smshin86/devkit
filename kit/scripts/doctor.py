@@ -594,6 +594,8 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
     tools = []
     items = []
     record_ids = []
+    top = c.git_top(project)
+    sub = top is not None and str(top) != os.path.realpath(str(project))
     for t in tool_defs:
         kind, line = c.tool_status(t, cfg, project, home)
         rec = c.pick(_installed_records(c, cfg, t["plugin"]), project) if t["plugin"] != "" else None
@@ -606,8 +608,12 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
             if t["plugin"] == "":
                 todo.append({"ask": True, "what": "%s: 없음 — 그쪽 설치 글대로 손으로 깐다" % t["id"], "cmd": t["install"][1]})
             else:
-                todo.append({"ask": True, "what": "%s: 없음 — 깐다. 이 프로젝트 `.claude/settings.local.json`에 `enabledPlugins`·`extraKnownMarketplaces` 줄이 생긴다" % t["id"],
-                             "cmd": " → ".join(t["install"])})
+                if sub:
+                    what = ("%s: 없음 — 깐다. 이 저장소 맨 위(%s)의 `.claude/settings.local.json`에 `enabledPlugins`·`extraKnownMarketplaces` 줄이 생기고, "
+                            "그 저장소 아래 다른 폴더에서 연 대화에도 켜진다" % (t["id"], _shown(top, home) or "자리를 보일 수 없음"))
+                else:
+                    what = "%s: 없음 — 깐다. 이 프로젝트 `.claude/settings.local.json`에 `enabledPlugins`·`extraKnownMarketplaces` 줄이 생긴다" % t["id"]
+                todo.append({"ask": True, "what": what, "cmd": " → ".join(t["install"])})
         elif kind == "drift":
             todo.append({"ask": True, "what": "%s: 읽는 절차 파일이 확인한 판과 다름 — 달라진 곳을 보인다" % t["id"], "cmd": "doctor.py read-diff %s" % t["id"]})
         if kind == "ok" and t["call"] == "skill" and rec is not None:

@@ -17,7 +17,7 @@ doctor는 사용자가 부른 때에만 돈다. 스크립트가 찍은 자리·�
 `[승인]` 줄과 아래에서 생긴 것을 한 화면에 모아 번호를 붙이고 **한 번** 묻는다. 사용자는 번호마다 뺄 수 있다.
 - 그 밖이 바뀐 당기기 — `doctor.py pull`이 보인 바뀐 파일 목록(`[훅 코드]`는 따로 짚는다). 승인되면 `doctor.py pull --approved <보인 커밋>`.
 - 깔린 도구 올려 보기 — 진단이 한 줄로 묶어 보인 것을 번호 하나로 묻는다. 도구 · 깔린 판 · 범위 · 그 도구에 훅이 있는지를 보인다. 승인되면 도구마다 `claude plugin marketplace update <마켓 이름>`(이름을 꼭 붙인다 — 없으면 전부 받는다) → `claude plugin update <도구> --scope <깔린 범위>`를 치고, 다 친 뒤 `doctor.py diag --no-fetch`를 다시 돌려 바뀐 판을 보인다. 판이 같으면 「달라진 것 없음」으로 적는다.
-- 새 도구 깔기 — 명령 원문 · 범위(사용자가 말하지 않았으면 `--scope local`) · 그 도구가 거는 훅 · 마켓이 등록으로 남는다는 것 · Claude Code가 이 프로젝트 `.claude/settings.local.json`에 적는 열쇠(`enabledPlugins` · `extraKnownMarketplaces`)를 보인다. 손으로 까는 도구는 주소와 그쪽 설치 글만 알린다 — 대신 깔지 않는다.
+- 새 도구 깔기 — 명령 원문 · 범위(사용자가 말하지 않았으면 `--scope local`) · 그 도구가 거는 훅 · 마켓이 등록으로 남는다는 것 · Claude Code가 스크립트가 찍은 자리에 적는 열쇠(`enabledPlugins` · `extraKnownMarketplaces`)를 보인다. 손으로 까는 도구는 주소와 그쪽 설치 글만 알린다 — 대신 깔지 않는다.
 - 따라 읽는 도구의 새 커밋을 「확인함」으로 적기 — `doctor.py read-diff <도구>`가 보인 바뀐 파일 수 · 따라 읽는 파일의 바뀐 줄 수 · `hooks/` 변경 여부. 승인되면 `doctor.py accept-read <도구> --commit <커밋>`. 셀 수 없으면 스크립트가 찍은 깔린 판의 훅 있음·없음을 보인다.
 - 깔린 devkit 맞추기 — `doctor.py self`가 보인 명령.
 - 규칙 · 스킬 · 훅 · 상황표 문장 고치기 — 진단의 「잰 것」이 한도를 넘거나 죽은 줄이 있을 때만, 고칠 안과 잰 근거를 보이고 멈춘다. 감으로 글을 다듬지 않는다.

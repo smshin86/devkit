@@ -904,3 +904,20 @@ def test_place_texts_elsewhere(doctor, tmp_path):
     p3 = tmp_path / "바깥 폴더" / "zz" / "p3"
     rc, text = doctor.self_after(w["cfg"], "local", p3, w["home"], None)
     assert rc == 1 and "(그 프로젝트 폴더 .../zz/p3 에서 돌립니다)" in text.splitlines()
+
+
+# ---------- 0.10.1 T13 ----------
+
+def test_missing_tool_text_in_subfolder(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    top = w["home"] / "big"; _fake_head(top)
+    w["proj"] = top / "sub"; w["proj"].mkdir()
+    t = next(t for t in dd(doctor, w, repo)["todo"] if (t["cmd"] or "").endswith("claude plugin install pstack@cursor-plugins --scope local"))
+    assert t["what"] == ("pstack: 없음 — 깐다. 이 저장소 맨 위(~/big)의 `.claude/settings.local.json`에 `enabledPlugins`·`extraKnownMarketplaces` 줄이 생기고, "
+                         "그 저장소 아래 다른 폴더에서 연 대화에도 켜진다")
+
+
+def test_skill_new_tool_key_place():
+    t = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8")
+    assert "스크립트가 찍은 자리에 적는 열쇠" in t and "이 프로젝트 `.claude/settings.local.json`에 적는 열쇠" not in t
+    assert "extraKnownMarketplaces" in t
