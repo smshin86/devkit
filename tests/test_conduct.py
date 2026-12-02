@@ -1054,3 +1054,62 @@ def test_off_text_only_in_conduct():
     src = CONDUCT.read_text(encoding="utf-8")
     assert "쓰지 않기로 내려 둠 · 표가 부르지 않는다" in src and "그 줄은 한 장대로" not in src
     assert "쓰지 않기로 내려 둠" in CONDUCT_MD.read_text(encoding="utf-8")      # 22줄의 인용은 그대로
+
+
+# ---------- 0.10.1 T4 ----------
+
+needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO가 없는 OS")
+
+
+@needs_fifo
+def test_open_regular_unit(tmp_path):
+    c = load_conduct()
+    f = tmp_path / "f"; f.write_bytes(b"ab")
+    with c.open_regular(f) as h:
+        assert h.read() == b"ab"
+    ln = tmp_path / "ln"; ln.symlink_to(f)
+    with c.open_regular(ln) as h:
+        assert h.read() == b"ab"
+    fifo = tmp_path / "fifo"; os.mkfifo(str(fifo))
+    t0 = time.monotonic()
+    with pytest.raises(OSError):
+        c.open_regular(fifo)
+    with pytest.raises(OSError):
+        c.open_regular(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        c.open_regular(tmp_path / "none")
+    assert c.read_json(fifo) == ("bad", None) and c.read_json(tmp_path / "none") == ("none", None)
+    assert time.monotonic() - t0 < 5
+
+
+@needs_fifo
+def test_hook_fifo_records(tmp_path):
+    w = fake_world(tmp_path)
+    f = w["cfg"] / "plugins" / "installed_plugins.json"
+    f.parent.mkdir(parents=True)
+    os.mkfifo(str(f))
+    r = run(w)                       # run()은 timeout=30 — 걸리면 TimeoutExpired로 떨어진다
+    sane(r)
+    assert status(r, "superpowers") == "깨짐(깔린 기록을 못 읽음) · doctor를 돌려 보세요 · 그동안은 한 장대로"
+
+
+@needs_fifo
+def test_hook_fifo_tools_json(tmp_path):
+    w = fake_world(tmp_path)
+    k = kit_copy(tmp_path)
+    (k / "tools.json").unlink()
+    os.mkfifo(str(k / "tools.json"))
+    r = run(w, script=k / "scripts" / "conduct.py")
+    assert r.returncode == 0 and r.stderr == b""
+
+
+def test_symlinked_settings_still_read(tmp_path):
+    w = fake_world(tmp_path)
+    install_tool(w, "superpowers", scope="local")
+    real = tmp_path / "real-settings.json"
+    real.write_text(json.dumps({"enabledPlugins": {"superpowers@claude-plugins-official": False}}), encoding="utf-8")
+    (w["proj"] / ".claude").mkdir()
+    (w["proj"] / ".claude" / "settings.local.json").symlink_to(real)
+    r = run(w)
+    sane(r)
+    assert status(r, "superpowers") == "깨짐(꺼져 있음) · doctor를 돌려 보세요 · 그동안은 한 장대로"

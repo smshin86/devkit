@@ -48,7 +48,7 @@ STALE_DAYS = 90           # 확인한 날이 이보다 오래면 낡음
 def load_tools(path):
     """읽어 json.loads. 못 읽거나 깨지면 None. 1 MB 넘으면 None."""
     try:
-        with open(str(path), "rb") as f:
+        with _conduct().open_regular(path) as f:
             raw = f.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             return None

@@ -683,3 +683,18 @@ def test_doctor_skill_self_steps():
     assert "새 대화부터 적용됩니다」라고 한 때에만" in t
     assert "올리는 명령을 보였으면 그 명령을 그대로 옮긴다" in t
     assert "끝남 값 1" in t
+
+
+# ---------- 0.10.1 T4 ----------
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO가 없는 OS")
+def test_diag_fifo_records(tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    f = w["cfg"] / "plugins" / "installed_plugins.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(str(f))
+    r = subprocess.run([sys.executable, "-B", str(repo / "kit" / "scripts" / "doctor.py"), "diag", "--project", str(w["proj"]), "--no-fetch"],
+                       env=w["env"], cwd=str(w["proj"]), capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+    out = r.stdout.decode("utf-8")
+    assert b"Traceback" not in r.stderr and "## 할 일" in out
+    assert "깔린 기록을 못 읽음" in out

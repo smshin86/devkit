@@ -118,10 +118,24 @@ def project_from(text: str) -> Path:
     return Path(os.getcwd())
 
 
+def open_regular(path):
+    """보통 파일만 바이트로 연다(심볼릭 링크는 따라간다). 보통 파일이 아니면(FIFO · 폴더 …) 닫고 OSError — FIFO를 열다 끝없이 기다리지 않는다.
+
+    없는 파일은 FileNotFoundError 그대로 올라간다. `stat` 모듈 없이 `st_mode & 0o170000 == 0o100000`로 본다."""
+    fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if os.fstat(fd).st_mode & 0o170000 != 0o100000:
+            raise OSError("not a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def read_json(path):
     """("none", None) 파일 없음 · ("bad", None) 못 읽음/깨짐/너무 큼/폴더 · ("ok", 값)."""
     try:
-        with open(str(path), "rb") as f:
+        with open_regular(path) as f:
             raw = f.read(MAX_JSON + 1)
     except (FileNotFoundError, NotADirectoryError):
         return ("none", None)
@@ -184,7 +198,7 @@ def pick(records, project):
 
 def locked(md) -> bool:
     """SKILL.md 첫 줄이 `---`인 머리글 안에 `disable-model-invocation:` 값이 true인 줄이 있으면 참."""
-    with open(str(md), "rb") as f:
+    with open_regular(md) as f:
         raw = f.read(MAX_HEAD)
     lines = raw.decode("utf-8", errors="replace").splitlines()
     if not lines or lines[0].strip() != "---":
@@ -245,7 +259,7 @@ def short_path(p, home):
 
 def sha256_file(p) -> str:
     h = hashlib.sha256()
-    with open(str(p), "rb") as f:
+    with open_regular(p) as f:
         while True:
             chunk = f.read(65536)
             if not chunk:
