@@ -520,6 +520,8 @@ def test_add_refuses_undecodable_name(doctor, tmp_path, env):
     before, ex = snap(p), exclude_bytes(p)
     assert doctor.note_add(sub)[0] == 1
     _nothing_changed(p, before, ex)
+    assert doctor.note_add(sub) == (1, doctor.MSG_PATTERN)
+    assert not (sub / "CLAUDE.local.md").exists() and exclude_count(p) == 0
 
 
 def test_add_refuses_above_home(doctor, tmp_path, env):
@@ -725,3 +727,82 @@ def test_note_show_symlink_exclude_why(doctor, tmp_path, env):
 
 def test_usage_note_separated(doctor):
     assert "[--project DIR]] | note add|remove|show [--project DIR]" in doctor.USAGE
+
+
+# ---------- 0.10.1 리뷰 고침 3 ----------
+
+def _git_dirs(root):
+    found = []
+    for d, names, _files in os.walk(str(root), followlinks=False):
+        if ".git" in names:
+            found.append(os.path.join(d, ".git"))
+    return found
+
+
+def test_add_through_symlinked_project(doctor, tmp_path, env):
+    repo = mkgit(tmp_path, env, "repo")
+    (repo / "a" / "b").mkdir(parents=True)
+    x = tmp_path / "x"; x.mkdir()
+    link = x / "link"; link.symlink_to(repo / "a" / "b")
+    assert doctor.note_add(link) == (0, "넣었습니다")
+    ex = Path(os.path.realpath(str(repo))) / ".git" / "info" / "exclude"
+    assert ex.read_bytes().split(b"\n").count(b"/a/b/CLAUDE.local.md") == 1
+    assert _git_dirs(tmp_path) == [os.path.join(str(repo), ".git")]
+    st = doctor.note_state(link)
+    assert st["exclude"][0] == doctor._shown(ex, tmp_path / "home")
+
+
+def _gitlink_world(tmp_path, env):
+    outer = mkgit(tmp_path, env, "outer")
+    (outer / "r.txt").write_text("r", encoding="utf-8"); commit_all(env, outer)
+    sub = outer / "sub"; sub.mkdir()
+    git(env, sub, "init", "-q", "-b", "main")
+    (sub / "f.txt").write_text("f", encoding="utf-8"); commit_all(env, sub)
+    head = git(env, sub, "rev-parse", "HEAD").strip()
+    git(env, outer, "update-index", "--add", "--cacheinfo", "160000,%s,sub" % head)
+    return outer, sub
+
+
+def test_add_submodule_root_not_overlap(doctor, tmp_path, env):
+    outer, sub = _gitlink_world(tmp_path, env)
+    assert git(env, outer, "ls-files", "-s", "--", "sub/").startswith("160000 ")     # 발판: 바깥은 gitlink 한 줄만 올려 둠
+    assert doctor.note_add(sub) == (0, "넣었습니다")
+    assert exclude_count(sub) == 1
+
+
+def test_leak_false_when_git_cannot_answer(doctor, tmp_path, env):
+    p = tmp_path / "brk"
+    (p / ".git").mkdir(parents=True); (p / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (p / "CLAUDE.local.md").write_bytes(block(doctor))
+    st = doctor.note_state(p)
+    assert st["leak"] is False
+    assert not any("git이 제외하지 않습니다" in l for l in doctor.note_show(p).splitlines())
+
+
+def test_note_state_above_before_exclude_link(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    assert doctor.note_add(p)[0] == 0
+    sub = p / "a"; sub.mkdir()
+    info = p / ".git" / "info"
+    real = tmp_path / "ex-real"; real.write_bytes((info / "exclude").read_bytes())
+    (info / "exclude").unlink(); (info / "exclude").symlink_to(real)
+    rc, text = doctor.note_add(sub)
+    assert rc == 0 and text.startswith("윗폴더에 이미 있습니다(")
+    st = doctor.note_state(sub)
+    assert st["state"] == "above" and st["why"] is None
+    assert doctor.note_state(p)["state"] == "blocked"        # 제 폴더에 있는 덩이는 여전히 막힌다(add도 MSG_EXCLUDE_LINK)
+
+
+def test_note_show_no_exclude_line_when_blocked(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    sub = p / "a*b"; sub.mkdir()
+    lines = doctor.note_show(sub).splitlines()
+    assert not any(l.startswith("제외 목록:") for l in lines)
+    assert "넣지 않는 까닭: " + doctor.MSG_PATTERN in lines
+
+
+def test_note_show_exclude_place_hidden(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env, "한글저장소")
+    lines = doctor.note_show(p).splitlines()
+    assert "제외 목록: 이 저장소의 info/exclude에 /CLAUDE.local.md 한 줄(빼기 때도 남김)" in lines
+    assert not any("자리를 보일 수 없음" in l for l in lines if l.startswith("제외 목록:"))

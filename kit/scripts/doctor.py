@@ -1503,11 +1503,11 @@ def _note_facts(project, home, env=None):
     outer = c.git_top(Path(top).parent)
     if outer is not None:
         rel = os.path.relpath(os.path.realpath(top), str(outer)).replace(os.sep, "/")
-        rc, out = _git(outer, "ls-files", "--", rel + "/", env_extra=dict(env or {}, GIT_LITERAL_PATHSPECS="1"))
+        rc, out = _git(outer, "ls-files", "-s", "--", rel + "/", env_extra=dict(env or {}, GIT_LITERAL_PATHSPECS="1"))
         if rc != 0:
             f["why"] = MSG_GIT_UNREADABLE
             return f
-        if out.strip():
+        if any(l.strip() and not l.startswith("160000 ") for l in out.splitlines()):     # 서브모듈처럼 gitlink 한 줄(mode 160000)은 세지 않는다
             f["why"] = MSG_OVERLAP
             return f
     if _note_pattern_char(prefix):
@@ -1529,7 +1529,7 @@ def _note_facts(project, home, env=None):
     rc, out = _git(project, "rev-parse", "--git-path", "info/exclude", env_extra=env)
     if rc == 0 and out.strip():
         g = out.rstrip("\n")
-        f["exclude"] = Path(g if os.path.isabs(g) else os.path.normpath(os.path.join(str(project), g)))
+        f["exclude"] = Path(g if os.path.isabs(g) else os.path.normpath(os.path.join(os.path.realpath(str(project)), g)))
     return f
 
 
@@ -1712,7 +1712,7 @@ def note_state(project, home=None, env=None):
     if f["git"]:
         st["exclude"] = (_shown(f["exclude"], home) if f["exclude"] else None, f["line"])
     is_file = os.path.isfile(str(path)) and not os.path.islink(str(path))
-    if is_file and f["git"] and _git(project, "check-ignore", "-q", NOTE_FILE, env_extra=env)[0] != 0:
+    if is_file and f["git"] and _git(project, "check-ignore", "-q", NOTE_FILE, env_extra=env)[0] == 1:     # 1만 「제외 안 함」 — 128 · -1은 git이 답하지 못한 것
         st["leak"] = True
     if f["why"]:
         st.update(state="blocked", why=f["why"])
@@ -1739,14 +1739,15 @@ def note_state(project, home=None, env=None):
             else:
                 st.update(state="touched", why="넣어 둔 덩이에 손댄 흔적이 있어 건드리지 않습니다")
                 return st
+    if kind in ("none", "empty", "old"):             # note_add와 같은 차례: 8 → 윗폴더에 이미 있음 → 9
+        a = _note_above(project, f["top"])
+        if a is not None:
+            st.update(state="above", above_at=_shown(a, home) or "자리를 보일 수 없음")
+            return st
     if f["exclude"] is not None and os.path.islink(str(f["exclude"])):
         st.update(state="blocked", why=MSG_EXCLUDE_LINK)
         return st
     st["state"] = kind
-    if kind in ("none", "empty", "old"):
-        a = _note_above(project, f["top"])
-        if a is not None:
-            st.update(state="above", above_at=_shown(a, home) or "자리를 보일 수 없음")
     return st
 
 
@@ -1780,17 +1781,15 @@ def note_show(project):
                 state = "있음(옛 본문 — note add가 지금 본문으로 바꿉니다)"
             else:
                 state = "손댐"
-    reason = _note_facts(project, _note_home())["why"]
     st = note_state(project, _note_home())
-    if reason is None and st["state"] == "blocked":
-        reason = st["why"]
+    reason = st["why"] if st["state"] == "blocked" else None
     if st["state"] == "above":
         state = "윗폴더에 있음(%s)" % st["above_at"]
     out = ["넣을 두 줄:"] + ["  " + l for l in NOTE_LINES]
     out.append("넣으면: " + NOTE_WARN)
     out.append("넣을 자리: " + (shown or NOTE_FILE))
-    if st["exclude"]:
-        out.append("제외 목록: %s에 %s 한 줄(빼기 때도 남김)" % (st["exclude"][0] or "자리를 보일 수 없음", st["exclude"][1]))
+    if st["exclude"] and st["state"] in ("none", "empty", "ok", "old"):     # 넣지 않는 꼴(blocked · touched · above)에서는 찍지 않는다
+        out.append("제외 목록: %s에 %s 한 줄(빼기 때도 남김)" % (st["exclude"][0] or "이 저장소의 info/exclude", st["exclude"][1]))
     out.append("지금: " + state)
     if reason:
         out.append("넣지 않는 까닭: " + reason)
