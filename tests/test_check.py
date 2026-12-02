@@ -77,3 +77,14 @@ def test_check_no_testbed_words():
 def test_check_bytes_clean():
     raw = CHECK.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw and raw.endswith(b"\n")
+
+
+def test_check_result_question():
+    s = section("## 보고")
+    for k in ("### 한마디 묻기", "`devkit:result`", "일꾼", "묻지도 적지도 않는다"):
+        assert k in s, k
+    assert s.index("### 한마디 묻기") > s.index("하지 않는 걸음도 줄은 적는다")
+    after = s[s.index("### 한마디 묻기"):]
+    assert "`끝내기 전 점검:` 덩이 뒤" in after
+    assert "한 부탁에 한 번" in after
+    assert len(text().splitlines()) <= 60

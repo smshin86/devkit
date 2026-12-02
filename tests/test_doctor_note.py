@@ -463,12 +463,14 @@ def test_readme_note_line():
     assert "막아 준다" not in "\n".join(lines)
 
 
-def test_readme_doctor_two_unasked_and_scope_line():
+def test_readme_doctor_three_unasked_and_scope_line():
     lines = README.read_text(encoding="utf-8").splitlines()
     start = lines.index("## doctor")
     nxt = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
     body = "\n".join(lines[start:nxt])
-    assert "묻지 않고 하는 것은 둘이다" in body
+    assert "묻지 않고 하는 것은 셋이다" in body
+    assert "ⓒ 자라는 목록" in body
+    assert "묻지 않고 하는 것은 둘이다" not in body
     assert "홈 폴더(나 그 윗폴더)이면 넣지 않는다." in body
 
 

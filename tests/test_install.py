@@ -739,3 +739,71 @@ def test_readme_0101_lines():
               "프로젝트 폴더의 `CLAUDE.local.md`(나만 읽는 파일)"):
         assert s in t, s
     assert "프로젝트 맨 위 `CLAUDE.local.md`" not in t
+
+
+# ---------- 0.10.2 README ----------
+
+def _results_module():
+    sys.dont_write_bytecode = True
+    s = importlib.util.spec_from_file_location("results_for_readme", KIT / "scripts" / "results.py")
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    return m
+
+
+def test_readme_grow_section_place():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    heads = [x for x in lines if x.startswith("## ")]
+    assert heads.count("## 자라는 목록") == 1
+    at = heads.index("## 쓰는 법")
+    assert heads[at:at + 3] == ["## 쓰는 법", "## 자라는 목록", "## Codex"]
+
+
+def test_readme_grow_section_body():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    sec = _readme_section(lines, "## 자라는 목록")
+    body = "\n".join(sec)
+    for s in ("~/.devkit-grow/results/results.md", "mkdir -p ~/.devkit-grow/results", "다시 묻지 않기",
+              "devkit:doctor", "WSL", "사람이 지운다", "비공개", "손으로 지운다"):
+        assert s in body, s
+    assert "~/.devkit-grow` 전체를 넣지 않는다" in body
+    res = _results_module()
+    indented = [x[4:] for x in sec if x.startswith("    ")]
+    ok = [x for x in indented if res.parse_line(x) is not None]
+    assert len(ok) == 2
+    assert ok == ["- 2026-12-02 05:03:27Z | 고치기 | 2 | pstack | 덕 | -",
+                  "- 2026-12-02 07:40:05Z | 조사 | 5 | 없음 | 탓 | 고른 도구가 없어 헤맸다"]
+
+
+def test_readme_grow_section_names_no_real_address():
+    body = "\n".join(_readme_section(README.read_text(encoding="utf-8").splitlines(), "## 자라는 목록"))
+    assert "github.com" not in body and "@" not in body
+
+
+def test_readme_grow_other_sections():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    assert "`~/.devkit-grow`(남긴 결과와 받아 둔 사본)는 남는다" in "\n".join(_readme_section(lines, "## 지우기"))
+    assert "자라는 목록" in "\n".join(_readme_section(lines, "## 새 PC"))
+    assert len([x for x in lines if x.startswith("| Windows | 대화 둘이 같은 순간에")]) == 1
+    assert len([x for x in lines if x.startswith("| 샌드박스 안 |")]) == 1
+    sb = [x for x in lines if x.startswith("| 샌드박스 안 |")][0]
+    assert "devkit:doctor" in sb
+
+
+def test_readme_grow_uses_real_command_words():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    body = "\n".join(_readme_section(lines, "## 자라는 목록") + _readme_section(lines, "## 새 PC"))
+    for s in ("devkit:doctor",):
+        assert s in body
+    # 글이 적는 명령 갈래는 실제 USAGE에 있어야 한다
+    doctor_py = (KIT / "scripts" / "doctor.py").read_text(encoding="utf-8")
+    for m in re.findall(r"doctor\.py (grow[^`]*)`", body):
+        assert m.split()[0] in doctor_py
+    assert "| grow [--copy" in doctor_py
+
+
+def test_readme_unchanged_lines():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    assert lines[3] == README_LINE4
+    assert lines.count("- devkit은 Claude Code의 거부 규칙·샌드박스를 건드리지 않는다. 쓰고 싶으면 그 도구의 설명서를 따른다.") == 1
+    assert "막아 준다" not in "\n".join(lines)
