@@ -806,3 +806,14 @@ def test_note_show_exclude_place_hidden(doctor, tmp_path, env):
     lines = doctor.note_show(p).splitlines()
     assert "제외 목록: 이 저장소의 info/exclude에 /CLAUDE.local.md 한 줄(빼기 때도 남김)" in lines
     assert not any("자리를 보일 수 없음" in l for l in lines if l.startswith("제외 목록:"))
+
+
+def test_above_place_tail_when_hidden(doctor, tmp_path, env):
+    # 윗폴더 파일의 자리를 보일 수 없으면(길에 한글 폴더) 끝 두 칸 — add의 글과 state · show의 글이 같다
+    base = tmp_path / "한글"; base.mkdir()
+    p = mkgit(base, env, "x")
+    assert doctor.note_add(p)[0] == 0
+    sub = p / "a"; sub.mkdir()
+    assert doctor.note_add(sub) == (0, "윗폴더에 이미 있습니다(.../x/CLAUDE.local.md)")
+    assert doctor.note_state(sub)["above_at"] == ".../x/CLAUDE.local.md"
+    assert "지금: 윗폴더에 있음(.../x/CLAUDE.local.md)" in doctor.note_show(sub).splitlines()

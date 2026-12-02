@@ -613,7 +613,7 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
             else:
                 if sub:
                     what = ("%s: 없음 — 깐다. 이 저장소 맨 위(%s)의 `.claude/settings.local.json`에 `enabledPlugins`·`extraKnownMarketplaces` 줄이 생기고, "
-                            "그 저장소 아래 다른 폴더에서 연 대화에도 켜진다" % (t["id"], _shown(top, home) or "자리를 보일 수 없음"))
+                            "그 저장소 아래 다른 폴더에서 연 대화에도 켜진다" % (t["id"], _shown(top, home) or c.tail_path(Path(top)) or "자리를 보일 수 없음"))
                 else:
                     what = "%s: 없음 — 깐다. 이 프로젝트 `.claude/settings.local.json`에 `enabledPlugins`·`extraKnownMarketplaces` 줄이 생긴다" % t["id"]
                 todo.append({"ask": True, "what": what, "cmd": " → ".join(t["install"])})
@@ -1604,7 +1604,7 @@ def note_add(project):
     if action != "already":
         a = _note_above(project, f["top"])
         if a is not None:
-            return (0, "윗폴더에 이미 있습니다(%s)" % (_shown(a, home) or "자리를 보일 수 없음"))
+            return (0, "윗폴더에 이미 있습니다(%s)" % (_shown(a, home) or _conduct().tail_path(a) or "자리를 보일 수 없음"))
     ex = None
     if f["git"]:
         if f["exclude"] is not None and os.path.islink(str(f["exclude"])):
@@ -1742,7 +1742,7 @@ def note_state(project, home=None, env=None):
     if kind in ("none", "empty", "old"):             # note_add와 같은 차례: 8 → 윗폴더에 이미 있음 → 9
         a = _note_above(project, f["top"])
         if a is not None:
-            st.update(state="above", above_at=_shown(a, home) or "자리를 보일 수 없음")
+            st.update(state="above", above_at=_shown(a, home) or _conduct().tail_path(a) or "자리를 보일 수 없음")
             return st
     if f["exclude"] is not None and os.path.islink(str(f["exclude"])):
         st.update(state="blocked", why=MSG_EXCLUDE_LINK)
