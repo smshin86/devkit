@@ -1,5 +1,7 @@
+import importlib.util
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -361,10 +363,39 @@ def test_static_reads_texts_via_stage_py_and_has_env():
         assert w in t, w
 
 
+def test_stage_default_root_lines():
+    assert lines().count("S=${STAGE_S:-$HOME/zzz-devkit-stage}") == 1 and lines().count("X=${STAGE_X:-$HOME/zzz-w}") == 1
+
+
+def _default_of(script, var, home):
+    """스크립트에서 기본 뿌리 할당 한 줄만 꺼내 가짜 HOME 아래에서 풀어 본다 — 스크립트를 통째로 돌리지 않는다(진짜 뿌리에 닿지 않게)."""
+    line = [ln for ln in script.read_text(encoding="utf-8").split("\n") if ln.startswith(var + "=${STAGE_")]
+    assert len(line) == 1, (script.name, var, line)
+    p = subprocess.run(["bash", "-c", line[0] + '\nprintf "%s" "$' + var + '"'], capture_output=True, text=True,
+                       env={"PATH": BASE_PATH, "HOME": str(home)})
+    return p.stdout
+
+
+@pytest.mark.parametrize("script,var,tail", [(SH, "S", "zzz-devkit-stage"), (SH, "X", "zzz-w"), (LK, "L", "zzz-devkit-stage/run.lock")])
+def test_default_roots_follow_home(tmp_path, script, var, tail):
+    h = tmp_path / "h"
+    assert _default_of(script, var, h) == str(h / tail)
+
+
+def test_default_lock_root_is_what_conftest_watches():
+    spec = importlib.util.spec_from_file_location("conftest_copy", str(ROOT / "tests" / "conftest.py"))
+    cf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cf)
+    pw = pwd.getpwuid(os.getuid()).pw_dir
+    assert cf.REAL_ROOT == os.path.join(pw, "zzz-devkit-stage")
+    assert _default_of(LK, "L", pw) == cf.REAL_ROOT + "/run.lock"
+    assert _default_of(SH, "S", pw) == cf.REAL_ROOT
+
+
 def test_locked_static():
     t = LK.read_text(encoding="utf-8")
     ls = t.split("\n")
-    assert ls.count("L=${STAGE_S:-/home/ssmge/zzz-devkit-stage}/run.lock") == 1
+    assert ls.count("L=${STAGE_S:-$HOME/zzz-devkit-stage}/run.lock") == 1
     assert "export STAGE_LOCKED=" in t and "flock -n" in t
     src = (M / "locked.sh").read_text(encoding="utf-8")
     for w in ("trap on_sig TERM INT HUP", "exit 143", "exit 7", "exit 9", 'mkdir "$L"'):

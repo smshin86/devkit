@@ -4,7 +4,7 @@
 # locked.sh와 같은 꼴이고 잠금 자리만 다르다(STAGE_S가 있으면 그 뿌리). 인자가 없으면 잠금을 잡기 전에 9로 끝난다.
 # 잠금 폴더에 flock을 잡은 채(fd 9, 자식이 이어받음) 돌고, 표시 STAGE_LOCKED=<잠금 길>을 내보낸다 — stage.sh는 이 표시가 없으면 9로 안 돈다.
 # stage.sh seal·unseal은 그 flock을 못 잡으면(도는 실행이 있음) 9로 끝난다.
-L=${STAGE_S:-/home/ssmge/zzz-devkit-stage}/run.lock
+L=${STAGE_S:-$HOME/zzz-devkit-stage}/run.lock
 [ $# -ge 1 ] || { echo "인자 틀림: 돌릴 명령이 없음"; exit 9; }
 if ! mkdir "$L" 2> /dev/null; then
   echo "다른 실행이 잠금을 잡고 있음($L) — 멈춤"

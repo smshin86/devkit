@@ -3,7 +3,7 @@
 # stage.sh <run> <task> <arm> — 연습 무대 한 번. 부탁 글(첫 턴)과 답 글(둘째 턴)을 새 사본에서 같은 대화로 보내고, 뒤에 검사·끝 커밋·세기를 한다.
 # run: r01~r12(본 차례) · z01~z07(0번 걸음 · z06·z07은 예비) · vNN(무효를 메움) · xNN(다시 돌리기) · wNN(옛 꾸러미로 처음 보는 일감) · yNN(새 꾸러미 · y00은 작은 확인) · mNN(넷째 차례 옛 팔 0.9.0) · nNN(넷째 차례 새 팔 0.9.1 · n00은 작은 확인). task: a1 a2 a3 b1 b2 b3 b4 c1 c2 z0. arm: p(켬) · q(끔).
 # 따로 부르기: stage.sh seal · stage.sh unseal(봉한 뿌리의 아래 폴더 chmod) · stage.sh kitsha [폴더](꾸러미 트리 sha).
-# 뿌리: S(봉한 뿌리 — STAGE_S, 기본 /home/ssmge/zzz-devkit-stage) · X(AI가 보는 뿌리 — STAGE_X, 기본 /home/ssmge/zzz-w).
+# 뿌리: S(봉한 뿌리 — STAGE_S, 기본 $HOME/zzz-devkit-stage) · X(AI가 보는 뿌리 — STAGE_X, 기본 $HOME/zzz-w).
 # 돈은 S/out/stage.cost(x 실행은 stage-x.cost · w·y 실행은 stage-y.cost · m·n 실행은 stage-n.cost) 한 줄씩 스스로 적는다. 세는 것은 stage.py가 한다. 끝 값 표는 계획 5-8절과 19절.
 # 잠금: stage.sh <run> …은 stage-locked.sh가 내보내는 STAGE_LOCKED=<S>/run.lock 표시가 없으면 9. seal·unseal은 그 잠금의 flock이 잡혀 있으면(도는 실행) 9.
 # 봉하기는 첫 턴 앞에 한 번, 풀기는 둘째 턴 뒤(또는 둘째 턴을 안 보내기로 한 뒤)에 한 번뿐이다 — 사이에 풀지 않는다. 풀기 전에 남은 프로세스(cwd가 사본 아래이거나 환경에 이번 TMPDIR 표시가 든 것)를 끄고, 그래도 남으면 안 풀고 17.
@@ -11,8 +11,8 @@
 # 환경 변수: STAGE_CUM=0|1(z 아닌 실행에 꼭 — 둘째 턴 돈 값이 누적이면 1, z 실행은 받은 값을 .check cost_raw1·cost_raw2에 적고 누적 여부를 모른 채 둘째 턴 값을 그대로 장부에 적음) · STAGE_OVER12=yes(합이 알림 선 이상일 때 시작 허락) · STAGE_CLAUDE(실행 파일 절대 경로 — 시험용) · STAGE_TASKS(tasks.json 길 — 시험용).
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=${STAGE_TASKS:-$HERE/stage/tasks.json}
-S=${STAGE_S:-/home/ssmge/zzz-devkit-stage}
-X=${STAGE_X:-/home/ssmge/zzz-w}
+S=${STAGE_S:-$HOME/zzz-devkit-stage}
+X=${STAGE_X:-$HOME/zzz-w}
 SHP=$$
 DK=$(cd "$HERE/../.." && pwd)
 O=$S/out; LOG=$O/stage.log
