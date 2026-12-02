@@ -1166,7 +1166,7 @@ def self_after(cfg, scope, project, home, repo):
     return (1, "\n".join(lines))
 
 
-# ----- note: 프로젝트 맨 위 CLAUDE.local.md의 두 줄(승인받은 때만 · 쓰는 곳은 이 파일과 git의 이 PC용 제외 목록뿐) -----
+# ----- note: 프로젝트 폴더 CLAUDE.local.md의 두 줄(승인받은 때만 · 쓰는 곳은 이 파일과 git의 이 PC용 제외 목록뿐) -----
 
 NOTE_BEGIN = "<!-- devkit:begin -->"
 NOTE_END = "<!-- devkit:end -->"
@@ -1180,20 +1180,10 @@ DISABLE_HINT = "claude plugin disable superpowers@claude-plugins-official --scop
 RE_NOTE_LINE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
 
 
-def _note_place(project):
-    """(맨 위 폴더, git 프로젝트인가). git이 없거나 실패하면 (project, False)."""
-    rc, out = _git(project, "rev-parse", "--show-toplevel")
-    top = out.rstrip("\n")
-    if rc == 0 and top:
-        return (Path(top), True)
-    return (Path(project), False)
-
-
 def note_root(project):
-    return _note_place(project)[0]
+    return Path(project)
 
 
-MSG_SUBFOLDER = ("이 프로젝트는 더 큰 저장소의 하위 폴더라 넣지 않습니다 — 저장소 맨 위에 넣으면 그 저장소의 다른 프로젝트에도 읽힙니다")
 MSG_HOME = "홈 폴더에는 넣지 않습니다 — 모든 프로젝트에 읽힙니다"
 
 
@@ -1203,23 +1193,6 @@ def _note_home():
     except Exception:
         h = None
     return h if h is not None else Path(os.path.expanduser("~"))
-
-
-def _note_scope(project):
-    """(까닭 한 줄, 덧붙일 줄들) 또는 None. 맨 위 폴더가 프로젝트 폴더와 다르거나 넣을 자리가 홈이면 넣지 않는다."""
-    root, _is_git = _note_place(project)
-    home = _note_home()
-    if os.path.realpath(str(root)) != os.path.realpath(str(project)):
-        none = "자리를 보일 수 없음"
-        return (MSG_SUBFOLDER, ["프로젝트 폴더: " + (_shown(project, home) or none), "git 맨 위: " + (_shown(root, home) or none)])
-    if os.path.realpath(str(root)) == os.path.realpath(str(home)):
-        return (MSG_HOME, [])
-    return None
-
-
-def _note_scope_text(project):
-    got = _note_scope(project)
-    return None if got is None else "\n".join([got[0]] + got[1])
 
 
 def note_body_sha(lines):
@@ -1268,28 +1241,75 @@ def _note_sha_of(pieces, span):
     return note_body_sha([c for c, _t in pieces[span[0] + 1:span[1]]])
 
 
-def _note_exclude(root):
-    """git의 이 PC용 제외 목록에 `/CLAUDE.local.md` 한 줄이 있게 한다(work.py `_exclude`의 몸통 · 줄만 다름). 값 = 있게 됐는가."""
-    rc, out = _git(root, "rev-parse", "--git-path", "info/exclude")
-    if rc != 0 or not out.strip():
-        return False
-    path = Path(out.rstrip("\n"))
-    if not path.is_absolute():
-        path = Path(root) / path
-    line = ("/" + NOTE_FILE).encode("utf-8")
+def _note_exclude(path, line):
+    """git의 이 PC용 제외 목록(path)에 줄(글) 하나가 있게 한다(work.py `_exclude`의 몸통 · 줄만 다름).
+
+    값(dict): ok 있게 됐는가 · path · added 이번에 붙였나 · before 붙이기 전 바이트(파일이 없었으면 None) ·
+    appended 이번에 붙인 바이트(앞에 붙인 줄바꿈까지) · made_info 위 폴더를 이번에 만들었나. path가 None이면 ok 거짓.
+    쓰다 OSError면 ok 거짓이고 이번에 만든 빈 폴더는 지운다."""
+    ex = {"ok": False, "path": path, "added": False, "before": None, "appended": b"", "made_info": False}
+    if path is None:
+        return ex
+    path = Path(path)
+    want = line.encode("utf-8")
+    made = False
     try:
         try:
             data = path.read_bytes()
         except FileNotFoundError:
-            data = b""
-        if line in [x.rstrip(b"\r") for x in data.split(b"\n")]:
-            return True
-        path.parent.mkdir(parents=True, exist_ok=True)
+            data = None
+        ex["before"] = data
+        cur = data or b""
+        if want in [x.rstrip(b"\r") for x in cur.split(b"\n")]:
+            ex["ok"] = True
+            return ex
+        if not path.parent.is_dir():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            made = True
+        add = (b"" if not cur or cur.endswith(b"\n") else b"\n") + want + b"\n"
         with open(str(path), "ab") as f:
-            f.write((b"" if not data or data.endswith(b"\n") else b"\n") + line + b"\n")
-        return True
+            f.write(add)
+        ex.update({"ok": True, "added": True, "appended": add, "made_info": made})
+        return ex
     except OSError:
-        return False
+        if made:
+            try:
+                os.rmdir(str(path.parent))
+            except OSError:
+                pass
+        return ex
+
+
+def _note_undo(ex, note_path, note_before):
+    """_note_exclude가 이번에 붙인 줄을 도로 뺀다 — 제외 목록의 지금 바이트가 (붙이기 전 + 붙인 것)이고
+    note_path의 지금 바이트(없으면 None)가 note_before와 같을 때만. 모든 OSError를 삼킨다."""
+    try:
+        if not ex.get("added"):
+            return
+        path = Path(ex["path"])
+        want = (ex["before"] or b"") + ex["appended"]
+        try:
+            if path.read_bytes() != want:
+                return
+        except OSError:
+            return
+        try:
+            now = Path(note_path).read_bytes()
+        except FileNotFoundError:
+            now = None
+        if now != note_before:
+            return
+        if ex["before"] is None:
+            path.unlink()
+        else:
+            path.write_bytes(ex["before"])
+        if ex["made_info"]:
+            try:
+                os.rmdir(str(path.parent))
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def _note_agents_only(root):
@@ -1298,6 +1318,104 @@ def _note_agents_only(root):
 
 MSG_AGENTS = ("이 프로젝트에는 `AGENTS.md`만 있고 `CLAUDE.md`가 없습니다 — `CLAUDE.local.md`가 생기면 "
               "Claude Code가 `AGENTS.md`를 대신 읽어 주지 않아 넣지 않습니다")
+
+
+MSG_GIT_UNREADABLE = "git이 이 저장소를 읽지 못해 넣지 않습니다"
+MSG_OVERLAP = "바깥 저장소가 이 폴더의 파일을 올려 두고 있어 넣지 않습니다 — 저장소가 겹쳐 있습니다"
+MSG_PATTERN = "프로젝트 폴더까지의 길에 git 제외 무늬로 읽히는 글자가 있어 넣지 않습니다"
+MSG_TRACKED = "이 파일은 저장소에 올라가 있어 넣지 않습니다"
+MSG_EXCLUDE_LINK = "이 PC의 제외 목록이 심볼릭 링크라 넣지 않습니다"
+
+
+def _note_pattern_char(prefix):
+    return any(ch in "*?[\\" or ord(ch) < 0x20 or ord(ch) == 0x7f or ch == "\ufffd" for ch in prefix)
+
+
+def _note_facts(project, home, env=None):
+    """읽기만. 사실을 모은다(설계 5.1 표 1–7 · 첫 거절에서 멈춤).
+
+    열쇠: why 첫 거절 글 또는 None · git git_top(project)가 있는가 · top git 맨 위(Path) 또는 None ·
+    prefix 맨 위에서 프로젝트 폴더까지의 길 글(맨 위면 "") · exclude 이 PC용 제외 목록(Path) 또는 None · line 제외 목록에 넣을 줄."""
+    c = _conduct()
+    project = Path(project)
+    f = {"why": None, "git": False, "top": None, "prefix": "", "exclude": None, "line": "/" + NOTE_FILE}
+    if not project.is_dir():
+        f["why"] = "프로젝트 폴더가 아닙니다"
+        return f
+    if c.home_or_above(project, home):
+        f["why"] = MSG_HOME
+        return f
+    if c.git_top(project) is None:
+        if _note_agents_only(project):
+            f["why"] = MSG_AGENTS
+        return f
+    f["git"] = True
+    rc1, out1 = _git(project, "rev-parse", "--show-toplevel", env_extra=env)
+    rc2, out2 = _git(project, "rev-parse", "--show-prefix", env_extra=env)
+    top = out1.rstrip("\n")
+    if rc1 != 0 or rc2 != 0 or not top:
+        f["why"] = MSG_GIT_UNREADABLE
+        return f
+    f["top"] = Path(top)
+    prefix = out2.rstrip("\n")
+    f["prefix"] = prefix
+    f["line"] = "/" + prefix + NOTE_FILE
+    outer = c.git_top(Path(top).parent)
+    if outer is not None:
+        rel = os.path.relpath(os.path.realpath(top), str(outer)).replace(os.sep, "/")
+        rc, out = _git(outer, "ls-files", "--", rel + "/", env_extra=dict(env or {}, GIT_LITERAL_PATHSPECS="1"))
+        if rc != 0:
+            f["why"] = MSG_GIT_UNREADABLE
+            return f
+        if out.strip():
+            f["why"] = MSG_OVERLAP
+            return f
+    if _note_pattern_char(prefix):
+        f["why"] = MSG_PATTERN
+        return f
+    if _git(project, "ls-files", "--error-unmatch", NOTE_FILE, env_extra=env)[0] == 0:
+        f["why"] = MSG_TRACKED
+        return f
+    d = os.path.realpath(str(project))
+    t = os.path.realpath(top)
+    while True:
+        if _note_agents_only(Path(d)):
+            f["why"] = MSG_AGENTS
+            return f
+        up = os.path.dirname(d)
+        if d == t or up == d:
+            break
+        d = up
+    rc, out = _git(project, "rev-parse", "--git-path", "info/exclude", env_extra=env)
+    if rc == 0 and out.strip():
+        g = out.rstrip("\n")
+        f["exclude"] = Path(g if os.path.isabs(g) else os.path.normpath(os.path.join(str(project), g)))
+    return f
+
+
+def _note_above(project, top):
+    """realpath(project)의 윗폴더부터 realpath(top)까지(포함) 올라가며 CLAUDE.local.md에 지금 본문 덩이가 있는 첫 파일의 길(Path) 또는 None. top이 None이면 None."""
+    if top is None:
+        return None
+    try:
+        d = os.path.realpath(str(project))
+        t = os.path.realpath(str(top))
+        want = note_body_sha(list(NOTE_LINES))
+        while d != t:
+            up = os.path.dirname(d)
+            if up == d:
+                return None
+            d = up
+            fp = Path(d) / NOTE_FILE
+            data, why = _note_read(fp)
+            if data is not None and not why:
+                text = data.decode("utf-8", "surrogateescape")
+                found = find_note(text)
+                if found is not None and found != "broken" and _note_sha_of(_note_pieces(text), found) == want:
+                    return fp
+        return None
+    except Exception:
+        return None
 
 
 def _note_read(path):
@@ -1315,17 +1433,11 @@ def _note_read(path):
 def note_add(project):
     """(rc, 글). 읽기만 하는 거절을 먼저 모두 거친 뒤에만 쓴다: 제외 줄 → 제외가 맞는지 확인 → 파일."""
     project = Path(project)
-    if not project.is_dir():
-        return (1, "프로젝트 폴더가 아닙니다")
-    refuse = _note_scope_text(project)
-    if refuse is not None:
-        return (1, refuse)
-    root, is_git = _note_place(project)
-    path = root / NOTE_FILE
-    if is_git and _git(root, "ls-files", "--error-unmatch", NOTE_FILE)[0] == 0:
-        return (1, "이 파일은 저장소에 올라가 있어 넣지 않습니다")
-    if _note_agents_only(root):
-        return (1, MSG_AGENTS)
+    home = _note_home()
+    f = _note_facts(project, home)
+    if f["why"]:
+        return (1, f["why"])
+    path = project / NOTE_FILE
     data, why = _note_read(path)
     if why:
         return (1, why)
@@ -1349,12 +1461,21 @@ def note_add(project):
                 action = "replace"
             else:
                 return (1, "넣어 둔 덩이에 손댄 흔적이 있어 건드리지 않습니다")
-    if is_git:
-        if not _note_exclude(root):
+    if action != "already":
+        a = _note_above(project, f["top"])
+        if a is not None:
+            return (0, "윗폴더에 이미 있습니다(%s)" % (_shown(a, home) or "자리를 보일 수 없음"))
+    ex = None
+    if f["git"]:
+        if f["exclude"] is not None and os.path.islink(str(f["exclude"])):
+            return (1, MSG_EXCLUDE_LINK)
+        ex = _note_exclude(f["exclude"], f["line"])
+        if not ex["ok"]:
             return (1, "이 PC의 제외 목록에 적지 못해 넣지 않습니다")
         if action == "already":
             return (0, "이미 있습니다")
-        if _git(root, "check-ignore", "-q", NOTE_FILE)[0] != 0:
+        if _git(project, "check-ignore", "-q", NOTE_FILE)[0] != 0:
+            _note_undo(ex, path, data)
             return (1, "git이 이 파일을 제외하지 않아 넣지 않습니다")
     elif action == "already":
         return (0, "이미 있습니다")
@@ -1365,8 +1486,8 @@ def note_add(project):
         if action == "append":
             eol = "\r\n" if pieces and pieces[0][1] == "\r\n" else "\n"
             sep = b"" if not data or data.endswith((b"\n", b"\r")) else eol.encode("utf-8")
-            with open(str(path), "ab") as f:
-                f.write(sep + _note_block(eol).encode("utf-8"))
+            with open(str(path), "ab") as fh:
+                fh.write(sep + _note_block(eol).encode("utf-8"))
             return (0, "넣었습니다")
         b, e = span
         eol = pieces[b][1]
@@ -1376,6 +1497,8 @@ def note_add(project):
         path.write_bytes(new.encode("utf-8", "surrogateescape"))
         return (0, "옛 본문을 지금 본문으로 바꿨습니다")
     except OSError:
+        if ex is not None:
+            _note_undo(ex, path, data)
         return (1, "%s를 쓰지 못했습니다" % NOTE_FILE)
 
 
@@ -1384,11 +1507,10 @@ def note_remove(project, past=None):
     project = Path(project)
     if not project.is_dir():
         return (1, "프로젝트 폴더가 아닙니다")
-    refuse = _note_scope_text(project)
-    if refuse is not None:
-        return (1, refuse)
+    if _conduct().home_or_above(project, _note_home()):
+        return (1, MSG_HOME)
     past = PAST_BODIES_SHA256 if past is None else past
-    path = note_root(project) / NOTE_FILE
+    path = project / NOTE_FILE
     data, why = _note_read(path)
     if why:
         return (1, why)
@@ -1417,8 +1539,7 @@ def note_remove(project, past=None):
 def note_show(project):
     """넣을 것 · 자리 · 지금 상태를 글로. 아무것도 쓰지 않는다."""
     project = Path(project)
-    root = note_root(project)
-    path = root / NOTE_FILE
+    path = project / NOTE_FILE
     shown = None
     try:
         shown = _shown(path, _conduct().home_dir(os.environ))
@@ -1445,11 +1566,7 @@ def note_show(project):
                 state = "있음(옛 본문 — note add가 지금 본문으로 바꿉니다)"
             else:
                 state = "손댐"
-    scope = _note_scope(project)
-    if scope is not None:
-        reason = scope[0]
-    elif _note_agents_only(root):
-        reason = MSG_AGENTS
+    reason = _note_facts(project, _note_home())["why"]
     out = ["넣을 두 줄:"] + ["  " + l for l in NOTE_LINES]
     out.append("넣으면: " + NOTE_WARN)
     out.append("넣을 자리: " + (shown or NOTE_FILE))

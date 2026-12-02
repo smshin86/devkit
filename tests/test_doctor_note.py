@@ -1,10 +1,11 @@
-"""doctor note add|remove|show — 프로젝트 맨 위 CLAUDE.local.md의 두 줄(0.10.0 Task 10) 시험.
+"""doctor note add|remove|show — 프로젝트 폴더 CLAUDE.local.md의 두 줄(0.10.0 Task 10) 시험.
 
 파일·git은 전부 tmp_path 아래 임시 폴더·임시 저장소에서만 쓴다(홈·git 설정도 tmp_path 아래로 바꿔 끼운다).
 """
 import hashlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -129,15 +130,21 @@ def test_add_appends_keep_bytes(doctor, tmp_path, env, before):
     assert before in (p / "CLAUDE.local.md").read_bytes()[:len(before)]
 
 
-def test_add_subfolder_shows_two_places(doctor, tmp_path, env):
-    # 거절 글은 까닭 한 줄 뒤에 두 자리를 홈 줄임 꼴로 한 줄씩 보인다
+def test_add_subfolder_writes_in_folder(doctor, tmp_path, env):
+    # 하위 폴더 프로젝트: 그 폴더에 쓰고, 바깥 저장소의 이 PC용 제외 목록에 그 폴더까지의 길로 한 줄(014)
     p = mkgit(tmp_path / "home", env, "big")
-    sub = p / "a" / "b"
-    sub.mkdir(parents=True)
-    for rc, text in (doctor.note_add(sub), doctor.note_remove(sub)):
-        assert rc == 1, text
-        assert text.splitlines() == [doctor.MSG_SUBFOLDER, "프로젝트 폴더: ~/big/a/b", "git 맨 위: ~/big"]
-    assert str(tmp_path) not in doctor.note_show(sub)[1]
+    (p / "x.txt").write_text("x", encoding="utf-8"); commit_all(env, p)
+    sub = p / "a" / "b"; sub.mkdir(parents=True)
+    rc, text = doctor.note_add(sub)
+    assert (rc, text) == (0, "넣었습니다")
+    assert (sub / "CLAUDE.local.md").read_bytes() == block(doctor)
+    assert not (p / "CLAUDE.local.md").exists()
+    assert exclude_bytes(p).split(b"\n").count(b"/a/b/CLAUDE.local.md") == 1
+    assert "CLAUDE.local.md" not in git(env, p, "status", "--porcelain", "--untracked-files=all")
+    shown = doctor.note_show(sub)
+    assert "넣을 자리: ~/big/a/b/CLAUDE.local.md" in shown.splitlines() and str(tmp_path) not in shown
+    assert doctor.note_remove(sub) == (0, "뺐습니다")
+    assert exclude_bytes(p).split(b"\n").count(b"/a/b/CLAUDE.local.md") == 1      # 빼기 때도 남김
 
 
 def test_add_crlf_file(doctor, tmp_path, env):
@@ -149,17 +156,13 @@ def test_add_crlf_file(doctor, tmp_path, env):
 
 
 def test_add_from_subfolder(doctor, tmp_path, env):
-    # 더 큰 저장소의 하위 폴더 프로젝트: 맨 위에 넣으면 그 저장소의 다른 프로젝트에도 읽히므로 한 바이트도 쓰지 않고 멈춘다
     p = mkgit(tmp_path, env)
-    sub = p / "a" / "b"
-    sub.mkdir(parents=True)
-    ex = exclude_bytes(p)
-    rc, text = doctor.note_add(sub)
-    assert rc == 1, text
-    assert "하위 폴더" in text
-    assert not (p / "CLAUDE.local.md").exists()
-    assert not (sub / "CLAUDE.local.md").exists()
-    assert exclude_bytes(p) == ex
+    sub = p / "a" / "b"; sub.mkdir(parents=True)
+    assert doctor.note_add(sub)[0] == 0
+    assert (sub / "CLAUDE.local.md").exists() and not (p / "CLAUDE.local.md").exists()
+    assert exclude_count(p) == 0
+    assert doctor.note_add(sub) == (0, "이미 있습니다")
+    assert exclude_bytes(p).split(b"\n").count(b"/a/b/CLAUDE.local.md") == 1
 
 
 def test_add_refuses_home(doctor, tmp_path, env, monkeypatch):
@@ -298,19 +301,13 @@ def test_remove_exact(doctor, tmp_path, env):
     assert f.read_bytes() == before
 
 
-def test_remove_refuses_subfolder(doctor, tmp_path, env):
+def test_remove_in_subfolder(doctor, tmp_path, env):
     p = mkgit(tmp_path, env)
     assert doctor.note_add(p)[0] == 0
-    sub = p / "a"
-    sub.mkdir()
-    f = p / "CLAUDE.local.md"
-    before = f.read_bytes()
-    assert before == block(doctor)
-    ex = exclude_bytes(p)
-    rc, text = doctor.note_remove(sub)
-    assert rc == 1 and "하위 폴더" in text, text
-    assert f.read_bytes() == before
-    assert exclude_bytes(p) == ex
+    sub = p / "a"; sub.mkdir()
+    before = (p / "CLAUDE.local.md").read_bytes(); ex = exclude_bytes(p)
+    assert doctor.note_remove(sub) == (0, "뺄 것이 없습니다")
+    assert (p / "CLAUDE.local.md").read_bytes() == before and exclude_bytes(p) == ex
     assert not (sub / "CLAUDE.local.md").exists()
 
 
@@ -411,18 +408,15 @@ def test_show_writes_nothing(doctor, tmp_path, env):
     assert not (fresh / "CLAUDE.local.md").exists()
 
 
-def test_show_says_why_subfolder(doctor, tmp_path, env):
+def test_show_subfolder(doctor, tmp_path, env):
     p = mkgit(tmp_path, env)
-    sub = p / "a"
-    sub.mkdir()
-    before = snap(p)
-    ex = exclude_bytes(p)
+    sub = p / "a"; sub.mkdir()
+    before = snap(p); ex = exclude_bytes(p)
     text = doctor.note_show(sub)
-    lines = [ln for ln in text.splitlines() if ln.startswith("넣지 않는 까닭")]
-    assert len(lines) == 1 and "하위 폴더" in lines[0], text
+    assert "넣지 않는 까닭" not in text
+    assert any(l.startswith("넣을 자리: ") and l.endswith("a/CLAUDE.local.md") for l in text.splitlines())
     assert snap(p) == before and exclude_bytes(p) == ex
-    text = doctor.note_show(tmp_path / "home")
-    assert "넣지 않는 까닭: 홈 폴더에는 넣지 않습니다" in text
+    assert "넣지 않는 까닭: 홈 폴더에는 넣지 않습니다" in doctor.note_show(tmp_path / "home")
     assert "넣지 않는 까닭" not in doctor.note_show(p)
 
 
@@ -501,3 +495,152 @@ def test_note_cli(tmp_path, env):
     r = run_cli(env, "note", "remove", "--project", str(plain))
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert (plain / "CLAUDE.local.md").read_bytes() == b""
+
+
+# ---------- 0.10.1 T7 ----------
+
+def _nothing_changed(p, before, ex):
+    assert snap(p) == before and exclude_bytes(p) == ex
+
+
+@pytest.mark.parametrize("name", ["a*b", "q?", "br[x]", "back\\slash", "c\x01"])
+def test_add_refuses_pattern_chars(doctor, tmp_path, env, name):
+    p = mkgit(tmp_path, env)
+    sub = p / name; sub.mkdir()
+    before, ex = snap(p), exclude_bytes(p)
+    assert doctor.note_add(sub) == (1, "프로젝트 폴더까지의 길에 git 제외 무늬로 읽히는 글자가 있어 넣지 않습니다")
+    _nothing_changed(p, before, ex)
+
+
+def test_add_refuses_undecodable_name(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    raw = os.fsencode(str(p)) + b"/z\xff"
+    os.mkdir(raw)
+    sub = Path(os.fsdecode(raw))
+    before, ex = snap(p), exclude_bytes(p)
+    assert doctor.note_add(sub)[0] == 1
+    _nothing_changed(p, before, ex)
+
+
+def test_add_refuses_above_home(doctor, tmp_path, env):
+    rc, text = doctor.note_add(tmp_path)
+    assert (rc, text) == (1, doctor.MSG_HOME)
+    assert not (tmp_path / "CLAUDE.local.md").exists()
+
+
+@pytest.mark.parametrize("nogit", [False, True])
+def test_add_refuses_git_broken(doctor, tmp_path, env, monkeypatch, nogit):
+    p = tmp_path / "brk"
+    (p / ".git").mkdir(parents=True); (p / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    if nogit:
+        empty = tmp_path / "emptybin"; empty.mkdir()
+        monkeypatch.setenv("PATH", str(empty))
+    assert doctor.note_add(p) == (1, "git이 이 저장소를 읽지 못해 넣지 않습니다")
+    assert not (p / "CLAUDE.local.md").exists()
+
+
+@pytest.mark.parametrize("deeper", [False, True])
+def test_add_refuses_overlap(doctor, tmp_path, env, deeper):
+    outer = mkgit(tmp_path, env, "outer")
+    inner = outer / "in"; inner.mkdir()
+    (inner / "f.txt").write_text("f", encoding="utf-8"); commit_all(env, outer)
+    git(env, inner, "init", "-q", "-b", "main")
+    proj = inner / "s" if deeper else inner
+    proj.mkdir(exist_ok=True)
+    before, ex = snap(outer), exclude_bytes(inner)
+    assert doctor.note_add(proj) == (1, "바깥 저장소가 이 폴더의 파일을 올려 두고 있어 넣지 않습니다 — 저장소가 겹쳐 있습니다")
+    assert snap(outer) == before and exclude_bytes(inner) == ex
+
+
+def test_add_nested_repo_not_tracked_ok(doctor, tmp_path, env):
+    multi = mkgit(tmp_path, env, "multi")
+    (multi / "README").write_text("r", encoding="utf-8"); commit_all(env, multi)
+    own = mkgit(multi, env, "own")
+    assert doctor.note_add(own) == (0, "넣었습니다")
+    assert exclude_count(own) == 1
+
+
+def test_add_refuses_agents_above(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    (p / "AGENTS.md").write_text("a", encoding="utf-8")
+    sub = p / "s"; sub.mkdir(); (sub / "CLAUDE.md").write_text("c", encoding="utf-8")
+    before, ex = snap(p), exclude_bytes(p)
+    assert doctor.note_add(sub) == (1, doctor.MSG_AGENTS)
+    _nothing_changed(p, before, ex)
+
+
+def test_add_refuses_symlink_exclude(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    info = p / ".git" / "info"; info.mkdir(exist_ok=True)
+    if (info / "exclude").exists():
+        (info / "exclude").unlink()
+    real = tmp_path / "ex-real"; real.write_bytes(b"# mine\n")
+    (info / "exclude").symlink_to(real)
+    assert doctor.note_add(p) == (1, "이 PC의 제외 목록이 심볼릭 링크라 넣지 않습니다")
+    assert real.read_bytes() == b"# mine\n" and not (p / "CLAUDE.local.md").exists()
+
+
+def test_add_above_has_block(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    assert doctor.note_add(p)[0] == 0
+    sub = p / "a"; sub.mkdir()
+    ex = exclude_bytes(p)
+    want = "윗폴더에 이미 있습니다(%s)" % Path(os.path.realpath(str(p)), "CLAUDE.local.md")
+    assert doctor.note_add(sub) == (0, want)
+    assert not (sub / "CLAUDE.local.md").exists() and exclude_bytes(p) == ex
+
+
+# --- 013: 거절하면 흔적을 남기지 않는다 ---
+
+def test_undo_on_gitignore_negation(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    (p / ".gitignore").write_text("!CLAUDE.local.md\n", encoding="utf-8")
+    ex = exclude_bytes(p)
+    assert doctor.note_add(p) == (1, "git이 이 파일을 제외하지 않아 넣지 않습니다")
+    assert exclude_bytes(p) == ex and not (p / "CLAUDE.local.md").exists()
+
+
+def test_undo_removes_made_info(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    shutil.rmtree(str(p / ".git" / "info"), ignore_errors=True)
+    (p / ".gitignore").write_text("!CLAUDE.local.md\n", encoding="utf-8")
+    assert doctor.note_add(p)[0] == 1
+    assert not (p / ".git" / "info").exists()
+
+
+@pytest.mark.parametrize("before", [b"/CLAUDE.local.md\n", b"# x"])
+def test_undo_keeps_bytes(doctor, tmp_path, env, before):
+    p = mkgit(tmp_path, env)
+    (p / ".git" / "info").mkdir(exist_ok=True)
+    (p / ".git" / "info" / "exclude").write_bytes(before)
+    (p / ".gitignore").write_text("!CLAUDE.local.md\n", encoding="utf-8")
+    assert doctor.note_add(p)[0] == 1
+    assert exclude_bytes(p) == before                      # 이미 있던 줄은 남고, 줄바꿈 없던 끝도 그대로
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root는 쓸 수 없는 폴더에도 쓴다")
+def test_undo_on_write_failure(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    ex = exclude_bytes(p)
+    p.chmod(0o555)
+    try:
+        assert doctor.note_add(p) == (1, "CLAUDE.local.md를 쓰지 못했습니다")
+    finally:
+        p.chmod(0o755)
+    assert exclude_bytes(p) == ex and not (p / "CLAUDE.local.md").exists()
+
+
+def test_undo_keeps_others_edit(doctor, tmp_path, env, monkeypatch):
+    p = mkgit(tmp_path, env)
+    real_git = doctor._git
+
+    def fake(repo, *args, env_extra=None):
+        if args[:1] == ("check-ignore",):
+            f = p / ".git" / "info" / "exclude"
+            f.write_bytes(f.read_bytes() + b"/other\n")       # 그 사이 누가 고침
+            return (1, "")
+        return real_git(repo, *args, env_extra=env_extra)
+    monkeypatch.setattr(doctor, "_git", fake)
+    assert doctor.note_add(p)[0] == 1
+    lines = exclude_bytes(p).split(b"\n")
+    assert b"/CLAUDE.local.md" in lines and b"/other" in lines   # 건드리지 않음
