@@ -650,7 +650,7 @@ def test_diag_writes_nothing(doctor, tmp_path):
 
 
 SKILL = KIT / "skills" / "doctor" / "SKILL.md"
-SKILL_SUBCOMMANDS = {"shape", "diag", "pull", "record", "read-diff", "accept-read", "self", "note"}
+SKILL_SUBCOMMANDS = {"shape", "diag", "pull", "record", "read-diff", "accept-read", "self", "note", "grow"}
 
 
 def test_doctor_skill_text():
@@ -1043,3 +1043,141 @@ def test_diag_lower_version_notice(doctor, tmp_path):
     want = doctor.SKIP_LOWER % ("superpowers", "7.0.1", "7.0.2")
     assert want in data["self"]["notices"]
     assert "- 알림: 적지 않음: superpowers — 이 PC의 깔린 판 7.0.1가 적힌 판 7.0.2보다 낮습니다" in doctor.diag_text(data).splitlines()
+
+
+# ---------- 0.10.2 grow ----------
+
+GROW_URL = "https://example.org/zz/demo-app.git"
+GROW_LINE = "- 2026-12-02 05:03:%02dZ | 고치기 | 2 | pstack | 덕 | -"
+
+
+def grow_lines(w, n):
+    place = w["home"] / ".devkit-grow" / "results"
+    place.mkdir(parents=True, exist_ok=True)
+    (place / "results.md").write_text("".join(GROW_LINE % i + "\n" for i in range(n)), encoding="utf-8")
+
+
+def grow_copy(w):
+    """사본 자리만 갖춘다(주소는 https 글만 — 망에 나가지 않는다)."""
+    cd = w["home"] / ".devkit-grow" / "copy.git"
+    cd.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(cd)], env=w["env"], check=True, timeout=60, stdin=subprocess.DEVNULL)
+    subprocess.run(["git", "config", "--file", str(cd / "config"), "remote.origin.url", GROW_URL], env=w["env"], check=True, timeout=60,
+                   stdin=subprocess.DEVNULL)
+
+
+def section(text, head):
+    lines = text.splitlines()
+    i = lines.index(head)
+    j = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("## ") or lines[k] == ""), len(lines))
+    return lines[i:j]
+
+
+def test_diag_grow_section_empty_home(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    text = doctor.diag_text(dd(doctor, w, repo))
+    lines = text.splitlines()
+    assert lines.index("## 잰 것") < lines.index("## 자라는 목록") < lines.index("## 할 일")
+    assert section(text, "## 자라는 목록") == [
+        "## 자라는 목록", "- 자리: ~/.devkit-grow (없음)", "- 남긴 결과: 0건(꼴이 다른 줄 0)", "- 사본: 없음",
+        "- 알림: 사본 주소가 없습니다 — 이 PC의 남긴 결과는 이 PC에만 있습니다"]
+    assert lines[lines.index("## 자라는 목록") + 5] == ""
+    assert not any("doctor.py grow" in l for l in lines[lines.index("## 할 일"):])
+
+
+def test_diag_grow_ask_address_todo(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    grow_lines(w, 2)
+    text = doctor.diag_text(dd(doctor, w, repo))
+    assert "- 자리: ~/.devkit-grow (있음)" in text.splitlines()
+    assert "- 남긴 결과: 2건(꼴이 다른 줄 0)" in text.splitlines()
+    assert ("- [승인] 자라는 목록의 비공개 사본 주소를 사용자에게 묻는다(이 PC의 남긴 결과 2줄) → doctor.py grow --copy <주소>"
+            in text.splitlines())
+
+
+def test_diag_grow_sync_todo(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    install_tool(w, "superpowers", version="7.0.3")          # record 할 일이 같이 나온다
+    grow_lines(w, 1)
+    grow_copy(w)
+    data = dd(doctor, w, repo)
+    text = doctor.diag_text(data)
+    sec = section(text, "## 자라는 목록")
+    assert "- 사본: 있음(example.org/…/demo-app.git)" in sec
+    assert not any(l.startswith("- 알림") for l in sec)
+    want = "- [묻지 않음] 자라는 목록을 사본과 맞춘다(올릴 줄이 있으면 보이고 묻는다) → doctor.py grow"
+    assert want in text.splitlines()
+    assert not any("--copy <주소>" in l for l in text.splitlines())
+    cs = cmds(data)
+    assert cs.index("doctor.py record") < cs.index("doctor.py grow")
+
+
+def test_diag_grow_writes_nothing(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    before = snap(w["home"])
+    text = doctor.diag_text(dd(doctor, w, repo))
+    assert snap(w["home"]) == before
+    assert not (w["home"] / ".devkit-grow").exists()
+    assert text.splitlines()[-1] == "망에 나가지 않았습니다."
+    grow_lines(w, 2)
+    grow_copy(w)
+    before = snap(w["home"])
+    text = doctor.diag_text(dd(doctor, w, repo))
+    assert snap(w["home"]) == before
+    assert text.splitlines()[-1] == "망에 나가지 않았습니다."
+
+
+def test_diag_grow_does_not_call_run(doctor, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT / "scripts"))
+    import grow
+    w, repo = world_with_repo(tmp_path)
+    grow_copy(w)
+
+    def boom(*a, **k):
+        raise AssertionError("진단이 맞추기를 불렀다")
+
+    monkeypatch.setattr(grow, "run", boom)
+    monkeypatch.setattr(grow, "_run", boom)
+    assert "## 자라는 목록" in doctor.diag_text(dd(doctor, w, repo))
+
+
+def test_diag_grow_state_error(doctor, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT / "scripts"))
+    import grow
+    w, repo = world_with_repo(tmp_path)
+
+    def boom(home, env=None):
+        raise OSError("x")
+
+    monkeypatch.setattr(grow, "state", boom)
+    data = dd(doctor, w, repo)
+    assert data["grow"] == {"error": "OSError"}
+    text = doctor.diag_text(data)
+    assert section(text, "## 자라는 목록") == ["## 자라는 목록", "- 읽지 못함(OSError)"]
+    assert text.splitlines()[-1] == "망에 나가지 않았습니다."
+
+
+def test_diag_grow_no_home(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    data = doctor.diag_data(w["cfg"], w["proj"], None, Path(repo) / "kit", fetch=False, env=w["env"])
+    assert data["grow"] is None
+    assert section(doctor.diag_text(data), "## 자라는 목록") == ["## 자라는 목록", "- 자리: 홈 폴더를 찾지 못함"]
+
+
+def test_diag_grow_other_keys_unchanged(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    data = dd(doctor, w, repo)
+    assert set(data) == {"self", "git", "tools", "measure", "todo", "fetched", "grow"}
+
+
+def test_doctor_skill_grow_lines():
+    t = SKILL.read_text(encoding="utf-8")
+    L = t.splitlines()
+    for s in ("doctor.py grow --approved", "doctor.py grow --copy", "--unverified", "사용자가 승인한 뒤에만", "짐작해 만들지 않",
+              "샌드박스", "한마디를 묻지 않는다"):
+        assert s in t, s
+    step = next(l for l in L if l.startswith("2. 「할 일」"))
+    assert step.index("`doctor.py record`") < step.index("`doctor.py grow`")
+    assert len(L) <= 60
+    assert L[-1].startswith("한 일과 안 한 일(뺀 번호 포함)을 `됨` `안 됨`")
+    assert "--force" not in t and "--all" not in t

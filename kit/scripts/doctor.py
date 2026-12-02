@@ -639,6 +639,19 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
         me["notices"].append(note_notice)
     if record_ids:
         todo.append({"ask": False, "what": "깔린 판·커밋을 확인한 판으로 적는다(%s)" % ", ".join(record_ids), "cmd": "doctor.py record"})
+    # 자라는 목록 — 읽기만 한다(grow.state는 만들지도 망에 나가지도 않는다)
+    try:
+        _conduct()
+        import grow
+        gs = grow.state(home, env)
+    except Exception as e:
+        gs = {"error": type(e).__name__}
+    if gs is not None and "error" not in gs:
+        if gs["copy"] is not None:
+            todo.append({"ask": False, "what": "자라는 목록을 사본과 맞춘다(올릴 줄이 있으면 보이고 묻는다)", "cmd": "doctor.py grow"})
+        elif gs["lines"] >= 1:
+            todo.append({"ask": True, "what": "자라는 목록의 비공개 사본 주소를 사용자에게 묻는다(이 PC의 남긴 결과 %d줄)" % gs["lines"],
+                         "cmd": "doctor.py grow --copy <주소>"})
     if items:
         todo.append({"ask": True, "what": "깔린 도구 올려 보기(%d개)" % len(items), "cmd": None, "items": items})
     # 잰 것
@@ -649,7 +662,7 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
         todo.append({"ask": True, "what": "잰 것이 한도(표 %d줄 · %d자 · 훅 %d ms)를 넘었거나 죽은 줄이 있음 — 고칠 안을 보이고 멈춘다" % (LIMIT_LINES, LIMIT_CHARS, LIMIT_HOOK_MS),
                      "cmd": None})
     fetched = bool(fetch) and git["git"] in ("ok", "fetch-failed")
-    return {"self": me, "git": git, "tools": tools, "measure": m, "todo": todo, "fetched": fetched}
+    return {"self": me, "git": git, "tools": tools, "measure": m, "todo": todo, "fetched": fetched, "grow": gs}
 
 
 def _short(s):
@@ -708,6 +721,19 @@ def diag_text(data):
     out.append("- 죽은 줄: %s" % ("없음" if not m["dead"] else " / ".join(m["dead"])))
     out.append("- %d일 넘게 확인 안 한 도구: %s" % (STALE_DAYS, "없음" if not m["stale"] else ", ".join(m["stale"])))
     out.append("- 꾸러미 판 글(plugin.json · marketplace.json)이 %s" % ("서로 다름" if m["version_mismatch"] else "서로 같음"))
+    out.append("")
+    out.append("## 자라는 목록")
+    gs = data["grow"]
+    if gs is None:
+        out.append("- 자리: 홈 폴더를 찾지 못함")
+    elif "error" in gs:
+        out.append("- 읽지 못함(%s)" % gs["error"])
+    else:
+        out.append("- 자리: ~/.devkit-grow (%s)" % ("있음" if gs["place"] else "없음"))
+        out.append("- 남긴 결과: %d건(꼴이 다른 줄 %d)" % (gs["count"], gs["bad"]))
+        out.append("- 사본: %s" % ("없음" if gs["copy"] is None else "있음(%s)" % gs["copy"]))
+        if gs["copy"] is None:
+            out.append("- 알림: 사본 주소가 없습니다 — 이 PC의 남긴 결과는 이 PC에만 있습니다")
     out.append("")
     out.append("## 할 일")
     if not data["todo"]:
@@ -773,7 +799,8 @@ COMMIT_MSG = "도구 목록 — 확인한 판 적기(doctor)"
 MSG_NO_REPO = "devkit 저장소를 찾지 못했습니다 — `--repo DIR`로 알려 주세요"
 USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fetch] | pull [--approved <원격 커밋>:<내 자리 커밋>] | record [--today D] | "
          "read-diff <id> | accept-read <id> --commit <커밋> [--today D] | self [--after --scope S [--project DIR]] "
-         "| note add|remove|show [--project DIR] (pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
+         "| note add|remove|show [--project DIR] | grow [--copy <주소> [--unverified]] [--approved <표>] [--project DIR] "
+         "(pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
 
 
 def _find_repo(cfg, here, arg, fallback, env=None):
@@ -1969,6 +1996,30 @@ def _read_cmd_main(cmd, argv):
         return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
 
 
+def _grow_main(argv):
+    """grow — 자라는 목록을 사본과 맞춘다. grow 모듈은 여기서만 늦게 들여온다."""
+    got = _parse(argv, {"--copy", "--approved", "--project"}, flags=("--unverified",))
+    if got is None:
+        return _emit(1, USAGE)
+    opts, _pos = got
+    if "--unverified" in opts and "--copy" not in opts:
+        return _emit(1, USAGE)
+    if "--copy" in opts and "--approved" in opts:
+        return _emit(1, USAGE)
+    try:
+        c = _conduct()
+        import grow
+        home = c.home_dir(os.environ)
+        if home is None:
+            return _emit(1, "홈 폴더를 찾지 못했습니다")
+        cfg = c.config_dir(os.environ)
+        project = Path(os.path.abspath(opts.get("--project") if "--project" in opts else os.getcwd()))
+        return _emit(*grow.run(home, cfg, project, copy=opts.get("--copy"), unverified="--unverified" in opts,
+                               approved=opts.get("--approved"), env=os.environ))
+    except Exception as e:
+        return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
+
+
 def main(argv):
     if argv and argv[0] == "diag":
         return _diag_main(argv[1:])
@@ -1978,6 +2029,8 @@ def main(argv):
         return _read_cmd_main(argv[0], argv[1:])
     if argv and argv[0] == "note":
         return _note_main(argv[1:])
+    if argv and argv[0] == "grow":
+        return _grow_main(argv[1:])
     if argv and argv[0] == "shape" and len(argv) <= 2:
         path = argv[1] if len(argv) == 2 else DEFAULT_PATH
         data = load_tools(path)

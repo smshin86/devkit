@@ -970,3 +970,123 @@ def test_grow_no_home_path_printed(monkeypatch, w):
     assert len(outs) >= 10
     for t in outs:
         assert str(w.home) not in t and str(w.tmp) not in t, t
+
+
+# ---------- doctor.py grow ----------
+
+DOCTOR = SCRIPTS / "doctor.py"
+RESULTS_CLI = SCRIPTS / "results.py"
+
+
+def cli(env, *args, script=DOCTOR, cwd=None, extra=None):
+    e = dict(env)
+    e.update(extra or {})
+    p = subprocess.run([sys.executable, "-B", str(script)] + [str(a) for a in args], env=e, cwd=None if cwd is None else str(cwd),
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    out = p.stdout.decode("utf-8")
+    err = p.stderr.decode("utf-8")
+    assert "Traceback" not in out + err
+    return p.returncode, out
+
+
+def home_env(tmp_path, name):
+    env = genv(tmp_path)
+    home = tmp_path / name
+    home.mkdir(exist_ok=True)
+    env.update({"HOME": str(home), "USERPROFILE": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude")})
+    return env, home
+
+
+def doctor_imports():
+    """doctor.py 소스에서 `import grow` 문이 든 가장 가까운 함수 이름들(맨 위 몸통이면 None)."""
+    tree = ast.parse(DOCTOR.read_text(encoding="utf-8"))
+    found = []
+
+    def walk(node, fn):
+        for child in ast.iter_child_nodes(node):
+            name = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn
+            if isinstance(child, ast.Import) and any(a.name == "grow" for a in child.names):
+                found.append(fn)
+            if isinstance(child, ast.ImportFrom) and (child.module or "") == "grow":
+                found.append(fn)
+            walk(child, name)
+
+    walk(tree, None)
+    return found
+
+
+def test_doctor_grow_lazy_import():
+    assert sorted(doctor_imports(), key=str) == ["_grow_main", "diag_data"]
+    src = DOCTOR.read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(import|from)\s+results\b", src, re.M)
+
+
+def test_conduct_import_no_grow():
+    code = ("import sys\nsys.path.insert(0, %r)\nimport conduct\n"
+            "assert 'grow' not in sys.modules and 'results' not in sys.modules\n" % str(SCRIPTS))
+    p = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert p.returncode == 0, p.stderr
+
+
+def test_grow_cli_usage_contains():
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        import doctor
+    finally:
+        sys.path.remove(str(SCRIPTS))
+    u = doctor.USAGE
+    assert "| grow [--copy <주소> [--unverified]] [--approved <표>] [--project DIR]" in u
+    assert "[--project DIR]] | note add|remove|show [--project DIR]" in u
+    assert "pull [--approved <원격 커밋>:<내 자리 커밋>]" in u
+    assert u.startswith("쓰는 법")
+
+
+@pytest.mark.parametrize("args", [("grow", "--unverified"), ("grow", "--copy", "/x", "--approved", "y"), ("grow", "--bogus"),
+                                  ("grow", "--copy"), ("grow", "extra")])
+def test_grow_cli_bad_combos(tmp_path, args):
+    env, home = home_env(tmp_path, "h")
+    rc, out = cli(env, *args)
+    assert rc == 1 and out.startswith("쓰는 법")
+    assert not (home / ".devkit-grow").exists()
+
+
+def test_grow_cli_no_home(tmp_path):
+    env = genv(tmp_path)
+    for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"):
+        env.pop(k, None)
+    rc, out = cli(env, "grow")
+    assert rc == 1 and "홈 폴더를 찾지 못했습니다" in out
+
+
+def test_grow_cli_no_address_makes_nothing(tmp_path):
+    env, home = home_env(tmp_path, "h")
+    rc, out = cli(env, "grow", cwd=tmp_path)
+    assert (rc, out) == (1, "사본 주소가 없습니다 — doctor.py grow --copy <주소>\n")
+    assert not (home / ".devkit-grow").exists()
+
+
+def test_grow_cli_end_to_end(tmp_path):
+    env_a, home_a = home_env(tmp_path, "home-a")
+    env_b, home_b = home_env(tmp_path, "home-b")
+    remote = tmp_path / "copy-remote.git"
+    sh(env_a, "init", "-q", "--bare", "-b", "main", remote)
+    work = tmp_path / "workdir"
+    work.mkdir()
+    now = {"DEVKIT_RESULTS_NOW": "2026-12-02 05:03:27Z"}
+    rc, out = cli(env_a, "add", "--kind", "고치기", "--row", "2", "--tool", "pstack", script=RESULTS_CLI, cwd=work, extra=now)
+    assert rc == 0
+    rc, out = cli(env_a, "answer", "--at", "2026-12-02 05:03:27Z", "--word", "덕", script=RESULTS_CLI, cwd=work, extra=now)
+    assert rc == 0
+    rc, out = cli(env_a, "grow", "--copy", str(remote), "--unverified", cwd=work)
+    assert rc == 2 and out.splitlines()[-1].startswith("승인되면: doctor.py grow --approved ")
+    tok = out.splitlines()[-1].split("--approved ", 1)[1]
+    rc, out = cli(env_a, "grow", "--approved", tok, cwd=work)
+    assert rc == 0, out
+    rc, out = cli(env_a, "grow", cwd=work)
+    assert rc == 0 and out.startswith("맞출 것 없음")
+    rc, out = cli(env_b, "grow", "--copy", str(remote), "--unverified", cwd=work)
+    assert rc == 0 and "내려받았습니다: 2줄" in out
+    rc, out = cli(env_b, "look", script=RESULTS_CLI, cwd=work)
+    assert rc == 0 and "pstack" in out
+    for t in (out, ):
+        assert str(home_a) not in t and str(home_b) not in t
