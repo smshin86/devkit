@@ -1276,6 +1276,10 @@ def self_check(cfg, project, here, home=None, env=None, repo=None):
             lines.append(_update_cmd(r))
             rcs.append(2)
     rc = 1 if 1 in rcs else (2 if 2 in rcs else 0)
+    if repo is not None and any(r["where"] == "in-place" and not r["gone"] for r in me["records"]):
+        st_rc, st = _git(repo, "status", "--porcelain", "--", "kit", env_extra=env)
+        if st_rc == 0 and st.strip() != "":
+            lines.append("(알림) kit/에 커밋하지 않은 것이 있습니다 — 그 자리에서 읽는 설치라 그 고침도 새 대화부터 돕니다")
     return (rc, "\n".join(lines))
 
 

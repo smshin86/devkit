@@ -984,3 +984,53 @@ def test_read_diff_counts_no_four_lines(tmp_path):
     rc, out, err = run(w, "read-diff", "pstack")
     assert rc == 2, out
     assert FOUR not in out.splitlines()
+
+
+# ---------- 0.10.1 T12 ----------
+
+DIRTY = "(알림) kit/에 커밋하지 않은 것이 있습니다 — 그 자리에서 읽는 설치라 그 고침도 새 대화부터 돕니다"
+
+
+def _in_place(tmp_path, monkeypatch, doctor):
+    w = world(tmp_path)
+    set_market(w)
+    add_devkit(w, "local", version=repo_ver(w))
+    monkeypatch.setattr(doctor, "IN_PLACE_LIVE", True)
+    return w
+
+
+def test_self_in_place_dirty_notice(doctor, tmp_path, monkeypatch):
+    w = _in_place(tmp_path, monkeypatch, doctor)
+    rc, text = self_in_proc(doctor, w)
+    assert rc == 0 and DIRTY not in text
+    with open(str(w["repo"] / "kit" / "README.md"), "a", encoding="utf-8") as f:
+        f.write("x\n")
+    rc, text = self_in_proc(doctor, w)
+    assert rc == 0 and text.splitlines()[-1] == DIRTY
+
+
+def test_self_in_place_dirty_git_fails(doctor, tmp_path, monkeypatch):
+    w = _in_place(tmp_path, monkeypatch, doctor)
+    with open(str(w["repo"] / "kit" / "README.md"), "a", encoding="utf-8") as f:
+        f.write("x\n")
+    real_git = doctor._git
+
+    def fake(repo, *args, env_extra=None):
+        return (128, "") if args[:1] == ("status",) else real_git(repo, *args, env_extra=env_extra)
+    monkeypatch.setattr(doctor, "_git", fake)
+    rc, text = self_in_proc(doctor, w)
+    assert rc == 0 and DIRTY not in text
+
+
+def test_self_in_place_dirty_gone_no_notice(doctor, tmp_path, monkeypatch):
+    w = _in_place(tmp_path, monkeypatch, doctor)
+    with open(str(w["repo"] / "kit" / "README.md"), "a", encoding="utf-8") as f:
+        f.write("x\n")
+    shutil.rmtree(str(w["proj"]))
+    rc, text = self_in_proc(doctor, w)
+    assert DIRTY not in text
+
+
+def test_skill_report_notice_sentence():
+    t = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8")
+    assert "`self`가 찍은 `(알림)` 줄은 보고에 그대로 옮긴다" in t.splitlines()[-1]
