@@ -1164,3 +1164,20 @@ def test_symlinked_settings_still_read(tmp_path):
     r = run(w)
     sane(r)
     assert status(r, "superpowers") == "깨짐(꺼져 있음) · doctor를 돌려 보세요 · 그동안은 한 장대로"
+
+
+# ---------- 0.10.2 ----------
+
+RESULT_TAIL = [
+    "- 결과물이 남는 일(코드 · 글 · 조사 · 설계)을 끝낼 때는 `devkit:result`를 읽고 한마디를 묻는다.",
+    "- 5번 줄로 갈랐는데 작은 일이 아니면(글 · 조사 · 설계처럼 제 줄이 없는 부탁) 도구를 고르기 전에 `devkit:result`의 찾아보기를 한 번 본다.",
+]
+
+
+def test_conduct_md_result_tail():
+    t = CONDUCT_MD.read_text(encoding="utf-8")
+    lines = t.splitlines()
+    assert lines[-2:] == RESULT_TAIL
+    assert len(lines) == 25 and len(t) <= 6000
+    assert t.count("devkit:result") == 2
+    assert t.count("\n- 결과물이 남는 일") == 1
