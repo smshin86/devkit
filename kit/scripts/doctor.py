@@ -479,6 +479,32 @@ def _str(x):
     return x if isinstance(x, str) else ""
 
 
+def _note_todo(records, tools, project, home, env):
+    """(할 일 dict 또는 None, 알림 글 또는 None). 이 프로젝트에 닿는 devkit 기록이 있고 effort-router 줄이 ok일 때만 두 줄을 다룬다.
+    note_state의 값으로 위에서부터 처음 맞는 하나만 싣는다 — above는 없음 · ok는 제외 안 됨 알림만 · 거절 글 · 넓게 읽힘 · 길을 못 보임 · 그 밖은 할 일."""
+    if not any(r["reaches"] for r in records):
+        return (None, None)
+    router = next((t for t in tools if t["id"] == "effort-router"), None)
+    if router is None or router["kind"] != "ok":
+        return (None, None)
+    st = note_state(project, home, env)
+    if st["state"] == "above":
+        return (None, None)
+    if st["state"] == "ok":
+        return (None, "두 줄 파일을 git이 제외하지 않음 — 저장소에 올라갈 수 있음" if st["leak"] else None)
+    if st["why"]:
+        return (None, "두 줄을 넣지 않음 — " + st["why"])
+    if st["wide"]:
+        return (None, "두 줄 넣기를 묻지 않음 — %s라 아래 프로젝트에도 읽힘 · 넣으려면 doctor.py note show 로 본 뒤 직접 정함" % st["wide"])
+    where = _shown(project, home)
+    if where is None:
+        return (None, "두 줄 넣기를 묻지 않음 — 프로젝트 길을 화면에 실을 수 없음 · 그 폴더에서 doctor.py note add 를 직접 침")
+    what = "이 프로젝트의 CLAUDE.local.md에 두 줄 넣기 — effort-router의 늘 발동을 이 프로젝트에서 멈춥니다"
+    if st["state"] == "old":
+        what = what.replace("넣기", "지금 본문으로 바꾸기", 1)
+    return ({"ask": True, "what": what, "cmd": "doctor.py note add --project " + where}, None)
+
+
 def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
     """읽기만 하는 진단. 할 일은 보이기만 하고 하나도 하지 않는다."""
     c = _conduct()
@@ -540,6 +566,11 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
             items.append({"id": t["id"], "version": row["version"], "scope": row["scope"], "hooks": bool(hooks),
                           "cmds": ["claude plugin marketplace update %s" % t["plugin"].split("@", 1)[1],
                                    "claude plugin update %s --scope %s" % (t["plugin"], row["scope"])]})
+    note_item, note_notice = _note_todo(me["records"], tools, project, home, env)
+    if note_item is not None:
+        todo.append(note_item)
+    if note_notice is not None:
+        me["notices"].append(note_notice)
     if record_ids:
         todo.append({"ask": False, "what": "깔린 판·커밋을 확인한 판으로 적는다(%s)" % ", ".join(record_ids), "cmd": "doctor.py record"})
     if items:

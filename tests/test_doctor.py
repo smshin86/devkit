@@ -698,3 +698,109 @@ def test_diag_fifo_records(tmp_path):
     out = r.stdout.decode("utf-8")
     assert b"Traceback" not in r.stderr and "## 할 일" in out
     assert "깔린 기록을 못 읽음" in out
+
+
+# ---------- 0.10.1 T9 ----------
+
+NOTE_WHAT = "이 프로젝트의 CLAUDE.local.md에 두 줄 넣기 — effort-router의 늘 발동을 이 프로젝트에서 멈춥니다"
+
+
+def note_world(tmp_path, proj_git=True):
+    w, repo = world_with_repo(tmp_path)
+    if proj_git:
+        git(tmp_path, w["proj"], "init", "-q", "-b", "main")
+    add_devkit(w, "local", project=w["proj"], version=repo_version(repo))
+    install_tool(w, "effort-router")
+    return w, repo
+
+
+def note_todos(data):
+    return [t for t in data["todo"] if (t["cmd"] or "").startswith("doctor.py note add")]
+
+
+def test_diag_note_todo(doctor, tmp_path):
+    w, repo = note_world(tmp_path)
+    data = dd(doctor, w, repo)
+    assert note_todos(data) == [{"ask": True, "what": NOTE_WHAT, "cmd": "doctor.py note add --project %s" % w["proj"]}]
+    assert "- [승인] %s → doctor.py note add --project %s" % (NOTE_WHAT, w["proj"]) in doctor.diag_text(data).splitlines()
+
+
+def test_diag_note_none_when_present(doctor, tmp_path):
+    w, repo = note_world(tmp_path)
+    # note_add는 os.environ의 HOME을 본다 — 진단 시험에서는 파일과 제외 줄을 직접 쓴다
+    (w["proj"] / "CLAUDE.local.md").write_text("\n".join([doctor.NOTE_BEGIN, *doctor.NOTE_LINES, doctor.NOTE_END]) + "\n", encoding="utf-8")
+    ex = w["proj"] / ".git" / "info" / "exclude"; ex.parent.mkdir(exist_ok=True)
+    ex.write_text("/CLAUDE.local.md\n", encoding="utf-8")
+    data = dd(doctor, w, repo)
+    assert note_todos(data) == [] and not any("두 줄" in n for n in data["self"]["notices"])
+    (w["proj"] / ".gitignore").write_text("!CLAUDE.local.md\n", encoding="utf-8")
+    data = dd(doctor, w, repo)
+    assert "두 줄 파일을 git이 제외하지 않음 — 저장소에 올라갈 수 있음" in data["self"]["notices"]
+
+
+def test_diag_note_none_when_above(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    top = tmp_path / "top"; top.mkdir(); git(tmp_path, top, "init", "-q", "-b", "main")
+    (top / "CLAUDE.local.md").write_text("\n".join([doctor.NOTE_BEGIN, *doctor.NOTE_LINES, doctor.NOTE_END]) + "\n", encoding="utf-8")
+    w["proj"] = top / "s"; w["proj"].mkdir()
+    add_devkit(w, "local", project=w["proj"], version=repo_version(repo))
+    install_tool(w, "effort-router")
+    data = dd(doctor, w, repo)
+    assert note_todos(data) == [] and not any("두 줄" in n for n in data["self"]["notices"])
+
+
+def test_diag_note_needs_reach_and_router(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    git(tmp_path, w["proj"], "init", "-q", "-b", "main")
+    add_devkit(w, "local", project=tmp_path / "other", version=repo_version(repo))
+    install_tool(w, "effort-router")
+    assert note_todos(dd(doctor, w, repo)) == []                       # devkit이 안 닿음
+    (tmp_path / "b").mkdir()
+    w2, repo2 = world_with_repo(tmp_path / "b")
+    git(tmp_path / "b", w2["proj"], "init", "-q", "-b", "main")
+    add_devkit(w2, "local", project=w2["proj"], version=repo_version(repo2))
+    assert note_todos(dd(doctor, w2, repo2)) == []                      # effort-router가 ok가 아님
+
+
+def test_diag_note_why_notice(doctor, tmp_path):
+    w, repo = note_world(tmp_path)
+    (w["proj"] / "AGENTS.md").write_text("a", encoding="utf-8")
+    data = dd(doctor, w, repo)
+    assert note_todos(data) == [] and "두 줄을 넣지 않음 — " + doctor.MSG_AGENTS in data["self"]["notices"]
+
+
+@pytest.mark.parametrize("kind", ["not-git", "child-repo"])
+def test_diag_note_wide_notice(doctor, tmp_path, kind):
+    w, repo = note_world(tmp_path, proj_git=(kind == "child-repo"))
+    if kind == "child-repo":
+        c = w["proj"] / "c"; c.mkdir(); git(tmp_path, c, "init", "-q", "-b", "main")
+    why = "git 저장소가 아닌 폴더" if kind == "not-git" else "바로 아래에 다른 git 저장소가 있는 폴더"
+    data = dd(doctor, w, repo)
+    assert note_todos(data) == []
+    assert "두 줄 넣기를 묻지 않음 — %s라 아래 프로젝트에도 읽힘 · 넣으려면 doctor.py note show 로 본 뒤 직접 정함" % why in data["self"]["notices"]
+
+
+def test_diag_note_unshowable_notice(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    w["proj"] = tmp_path / "한글p"; w["proj"].mkdir(); git(tmp_path, w["proj"], "init", "-q", "-b", "main")
+    add_devkit(w, "local", project=w["proj"], version=repo_version(repo))
+    install_tool(w, "effort-router")
+    data = dd(doctor, w, repo)
+    assert note_todos(data) == []
+    assert "두 줄 넣기를 묻지 않음 — 프로젝트 길을 화면에 실을 수 없음 · 그 폴더에서 doctor.py note add 를 직접 침" in data["self"]["notices"]
+
+
+def test_diag_note_old_body(doctor, tmp_path, monkeypatch):
+    w, repo = note_world(tmp_path)
+    old = ("옛 줄 하나.",)
+    (w["proj"] / "CLAUDE.local.md").write_text("\n".join([doctor.NOTE_BEGIN, *old, doctor.NOTE_END]) + "\n", encoding="utf-8")
+    monkeypatch.setattr(doctor, "PAST_BODIES_SHA256", (doctor.note_body_sha(list(old)),) + tuple(doctor.PAST_BODIES_SHA256))
+    t = note_todos(dd(doctor, w, repo))
+    assert len(t) == 1 and t[0]["what"] == NOTE_WHAT.replace("넣기", "지금 본문으로 바꾸기")
+
+
+def test_skill_note_item_0101():
+    t = SKILL.read_text(encoding="utf-8")
+    assert "진단의 「할 일」에 그 줄이 나온 때" in t and "doctor.py note show --project <지금 프로젝트>" in t
+    assert "(이 프로젝트에서 부른 때만)" not in t
+    assert "`accept-read`)과 `note`에는" in t.splitlines()[7]
