@@ -4,6 +4,7 @@
 켤 프로젝트 폴더에서 친다:
     python3 <devkit>/kit/install.py                 그 프로젝트에만 · 나만(local) 깔기 — 다시 치면 새 판으로 바꿔 깐다
     python3 <devkit>/kit/install.py --scope user    이 PC 전체에 깔기(project는 함께 쓰는 사람에게도 간다)
+    python3 <devkit>/kit/install.py --whole-repo    더 큰 저장소의 하위 폴더에서, 저장소 전체에 켜는 줄 알고 깔 때
     python3 <devkit>/kit/install.py --codex-note    깔고, Codex의 AGENTS.md에 규칙 한 장을 넣기
     python3 <devkit>/kit/install.py --remove        그 범위에서 지우기(넣어 둔 규칙 한 장도 같이 지운다 · 마켓 등록은 남긴다)
 """
@@ -85,15 +86,11 @@ def _load_conduct():
         return None
 
 
-def where_written(scope):
-    """끝 안내의 「적힌 곳」 글. 홈 아래 폴더는 ~/… 로 줄여 찍는다."""
+def where_written(scope, base):
+    """끝 안내의 「적힌 곳」 글. base는 설정이 실제로 적히는 폴더(git 저장소 맨 위, 없으면 지금 폴더). 홈 아래 폴더는 ~/… 로 줄여 찍는다."""
     if scope == "user":
         return "이 PC 전체 설정"
-    cwd = os.path.realpath(os.getcwd())
-    home = os.path.realpath(home_dir())
-    if cwd.startswith(home.rstrip(os.sep) + os.sep):
-        cwd = "~" + cwd[len(home.rstrip(os.sep)):]
-    return f"{cwd}/.claude/" + ("settings.json" if scope == "project" else "settings.local.json")
+    return f"{_tilde(base)}/.claude/" + ("settings.json" if scope == "project" else "settings.local.json")
 
 
 def run(exe, args):
@@ -231,6 +228,7 @@ def main(argv=None):
             ok, out = run(claude, claude_remove(scope)[0])
             if ok:
                 print("Claude Code: 지웠습니다.")
+                print(f"설정에서 뺀 곳: {where_written(scope, base)}")
             else:
                 print(f"Claude Code: 지운 것이 없습니다. 깔려 있지 않았거나 지우지 못했습니다.\n{out}")
             print("마켓 등록은 남겨 둡니다(다른 프로젝트가 쓰고 있을 수 있습니다). "
@@ -245,7 +243,9 @@ def main(argv=None):
             else:
                 print("Claude Code: 깔았습니다.")
                 print(f"범위: {scope} — {SCOPE_TEXT[scope]}")
-                print(f"적힌 곳: {where_written(scope)}")
+                if whole and top and str(top) != cwd:
+                    print("넓게 켬: 이 저장소 아래 모든 폴더(--whole-repo)")
+                print(f"적힌 곳: {where_written(scope, base)}")
                 claude_ok = True
     else:
         print("Claude Code: claude 명령을 찾지 못해 건너뜁니다.")
@@ -291,7 +291,7 @@ def main(argv=None):
         if claude_ok:
             print("새 대화에서 `devkit:doctor`를 한 번 돌리면 도구를 맞춥니다.")
         if mode == "install" and codex:
-            print(f"Codex에서도 쓰려면 python3 {HERE}/install.py --codex-note 로 규칙 한 장을 Codex의 AGENTS.md에 넣습니다.")
+            print(f"Codex에서도 쓰려면 python3 {HERE}/install.py --codex-note{' --whole-repo' if whole else ''} 로 규칙 한 장을 Codex의 AGENTS.md에 넣습니다.")
     return 1 if failed else 0
 
 

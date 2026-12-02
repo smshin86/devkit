@@ -659,3 +659,53 @@ def test_default_cwd_is_not_git(tmp_path):
             sys.modules.pop("doctor", None)
     if c.git_top(work) is not None:
         pytest.skip("임시 폴더가 git 저장소 안 — 이 PC에서는 018 발판을 볼 수 없다")
+
+
+# ---------- 0.10.1 T6 ----------
+
+def test_whole_repo_texts(tmp_path):
+    e, top, sub = sub_world(tmp_path)
+    r = inst("--whole-repo", env=e, cwd=sub)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = r.stdout.splitlines()
+    i = lines.index("범위: local — 이 폴더의 프로젝트에만 · 나만")
+    assert lines[i + 1] == "넓게 켬: 이 저장소 아래 모든 폴더(--whole-repo)"
+    assert "적힌 곳: %s/.claude/settings.local.json" % _rp(top) in lines
+    assert f"python3 {KIT}/install.py --codex-note --whole-repo" in r.stdout
+
+
+def test_whole_repo_at_top_no_wide_line(tmp_path):
+    e, top, sub = sub_world(tmp_path)
+    r = inst("--whole-repo", env=e, cwd=top)
+    assert r.returncode == 0
+    assert "넓게 켬" not in r.stdout
+    assert "적힌 곳: %s/.claude/settings.local.json" % _rp(top) in r.stdout.splitlines()
+
+
+def test_written_place_tilde_under_home(tmp_path):
+    e, top, sub = sub_world(tmp_path, under_home=True)
+    r = inst("--scope", "project", "--whole-repo", env=e, cwd=sub)
+    assert "적힌 곳: ~/big/.claude/settings.json" in r.stdout.splitlines()
+
+
+def test_remove_says_where(tmp_path):
+    e, top, sub = sub_world(tmp_path)
+    r = inst("--remove", env=e, cwd=sub)
+    lines = r.stdout.splitlines()
+    i = lines.index("Claude Code: 지웠습니다.")
+    assert lines[i + 1] == "설정에서 뺀 곳: %s/.claude/settings.local.json" % _rp(top)
+    r = inst("--remove", "--scope", "user", env=e, cwd=sub)
+    assert "설정에서 뺀 곳: 이 PC 전체 설정" in r.stdout.splitlines()
+
+
+def test_plain_folder_texts_unchanged(tmp_path):
+    e = make_env(tmp_path)
+    r = inst(env=e)
+    work = _rp(Path(e["HOME"]).parent / "work")
+    assert "적힌 곳: %s/.claude/settings.local.json" % work in r.stdout.splitlines()
+    assert "넓게 켬" not in r.stdout and "--whole-repo" not in r.stdout
+
+
+def test_docstring_whole_repo_line():
+    assert "python3 <devkit>/kit/install.py --whole-repo" in install.__doc__
+    assert "더 큰 저장소의 하위 폴더에서, 저장소 전체에 켜는 줄 알고 깔 때" in install.__doc__
