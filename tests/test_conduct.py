@@ -1169,7 +1169,8 @@ def test_symlinked_settings_still_read(tmp_path):
 # ---------- 0.10.2 ----------
 
 RESULT_TAIL = [
-    "- 결과물이 남는 일(코드 · 글 · 조사 · 설계)을 끝낼 때는 `devkit:result`를 읽고 한마디를 묻는다.",
+    "- 결과물이 남는 일(코드 · 글 · 조사 · 설계)을 끝낼 때는 `devkit:result`를 읽고 한마디를 묻는다 — "
+    "파일이 남지 않아도 둘 이상의 파일 · 자료를 읽어 정리한 답이면 조사다.",
     "- 5번 줄로 갈랐는데 작은 일이 아니면(글 · 조사 · 설계처럼 제 줄이 없는 부탁) 도구를 고르기 전에 `devkit:result`의 찾아보기를 한 번 본다.",
 ]
 
@@ -1198,3 +1199,15 @@ def test_conduct_md_row5_names_end_skills():
     assert len(cells) == 6 and cells[4] == "—" and cells[5] == "— |"      # 도구 칸 · 없거나 깨졌을 때 칸은 그대로
     assert "|" not in cells[3]                                             # doctor의 _table_ids는 `|`로 쪼갠다
     assert "| 도구를 부르지 않는다 |" not in t
+
+
+SCREEN_ANSWER = "파일이 남지 않아도 둘 이상의 파일 · 자료를 읽어 정리한 답이면 조사다"
+
+
+def test_screen_answer_boundary_is_one_phrase_in_both():
+    # 파일로 남는 것이 없어 결과물이 아니라고 여겼다(046) — 방아쇠 줄과 결과 스킬이 같은 글자로 가른다
+    c = CONDUCT_MD.read_text(encoding="utf-8")
+    s = (KIT / "skills" / "result" / "SKILL.md").read_text(encoding="utf-8")
+    assert c.count(SCREEN_ANSWER) == 1 and s.count(SCREEN_ANSWER) == 1
+    assert "한 줄로 끝나는 답이면" not in c          # 줄 전체의 예외로 읽히는 괄호는 두지 않는다
+    assert len(c.splitlines()) <= 30 and len(c) <= 6000

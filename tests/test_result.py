@@ -150,3 +150,29 @@ def test_result_answer_example_runs(tmp_path, capsys):
 def test_result_names_only_its_own_script():
     t = text()
     assert set(re.findall(r"([A-Za-z_]+)\.py\b", t)) == {"results"}
+
+
+# ---------- 046 ----------
+
+RESULT_WHEN = ("- 결과물이 남는 일(코드 · 글 · 조사 · 설계)의 끝 보고를 쓸 때, 한 부탁에 한 번. "
+               "파일이 남지 않아도 둘 이상의 파일 · 자료를 읽어 정리한 답이면 조사다(5번 줄이어도).")
+RESULT_SKIP = ("- 묻지 않는 것: 잡담 · 파일이나 자료 하나만 보고 답한 물음 · 명령을 대신 돌려 결과만 전한 일 · 결과물이 없는 일 · "
+               "`devkit:doctor`와 자라는 목록 맞추기의 차례(그 차례에 줄을 적으면 보인 표가 낡는다).")
+
+
+def test_result_when_counts_screen_answer():
+    # 파일로 남는 것이 없어 결과물이 아니라고 여겨 줄 적기 · 묻기를 건너뛰었다(046)
+    t = text()
+    when = t.split("## 언제\n", 1)[1].split("\n## ", 1)[0].splitlines()
+    assert when[0] == RESULT_WHEN
+    assert when[1] == RESULT_SKIP
+    assert "한 줄 질문" not in t
+    assert len(t.splitlines()) <= 60
+
+
+def test_result_says_where_the_line_went():
+    # 끝 보고가 줄을 적은 자리를 프로젝트 안 파일이라고 틀리게 말했다(046 곁에 본 것)
+    L = text().splitlines()
+    hits = [l for l in L if l.startswith("2. 끝 보고를 쓴다.")]
+    assert len(hits) == 1
+    assert "홈의 `~/.devkit-grow/results/results.md`다" in hits[0] and "프로젝트 안 파일이라고 말하지 않는다" in hits[0]
