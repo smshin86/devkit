@@ -881,7 +881,7 @@ def test_codex_line_states(doctor, tmp_path):
     a.unlink(); a.mkdir()
     assert line() == "- Codex의 AGENTS.md에 넣은 규칙 한 장: 읽지 못함(~/.codex/AGENTS.md)"
     cx = tmp_path / "cx"; cx.mkdir()
-    assert line(dict(w["env"], CODEX_HOME=str(cx))) == "- Codex의 AGENTS.md에 넣은 규칙 한 장: 없음(%s/AGENTS.md)" % cx
+    assert line(dict(w["env"], CODEX_HOME=str(cx))) == "- Codex의 AGENTS.md에 넣은 규칙 한 장: 없음(.../cx/AGENTS.md)"      # 홈 밖 길은 길 전체를 싣지 않는다(끝 두 칸)
 
 
 def test_codex_block_parity(doctor):

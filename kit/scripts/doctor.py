@@ -319,7 +319,9 @@ def _codex_line(kit, home, env):
     else:
         return {"state": "읽지 못함", "shown": None}
     agents = base / "AGENTS.md"
-    shown = _shown(agents, home)
+    # 「켜진 곳」 줄의 place와 같은 차례 — 홈 아래면 ~/…, 홈 밖이면 끝 두 칸, 그것도 안 되면 자리 글 없음
+    c = _conduct()
+    shown = c.short_path(agents, None if home is None else Path(home)) or c.tail_path(agents)
     try:
         body = (Path(kit) / "rules.md").read_bytes().splitlines()
     except OSError:
