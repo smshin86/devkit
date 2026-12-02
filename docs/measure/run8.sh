@@ -1,8 +1,8 @@
 #!/bin/bash
 # run8.sh <이름> <new|old> <부탁 번호> — 이어 붙이기 시험. 같은 폴더(runs/<이름>)에 부탁을 하나 더 쌓는다.
 # 폴더가 없으면 고르기 전(base) 지점에서 새로 만들고, 있으면 그 위에 이어서 한다. 부탁마다 새 대화.
-W=/home/ssmge/zzz-devkit-exist
-M=/home/ssmge/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
+W=$HOME/zzz-devkit-exist
+M=$HOME/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
 R=/mnt/e/claude_dev/devkit/docs/measure/원본
 BASE=2bc1b8b
 NAME=${1?이름}; ARM=${2:?new|old}; N=${3:?부탁 번호}

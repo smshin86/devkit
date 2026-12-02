@@ -4,8 +4,8 @@
 # 팔: new = 지금 꾸러미, old = 옛 꾸러미. 사본 $M/runs/<이름>-i<k>는 걸어 보기용으로 남기고 되돌리지 않는다. 돈 줄은 스스로 $O/intake.cost에 적는다. 세는 것은 intake.py와 big.py가 한다.
 # 환경 변수 다섯은 다 같이 주거나 다 같이 안 준다(하나만 있거나 꼴이 틀리면 끝 값 9): IK_KIT=꾸러미 절대 경로 · IK_ARM=팔 이름표(둘째 인자와 같게) · IK_COST=장부 이름 <이름>.cost(기본 intake.cost) · IK_NEED=한 번에 더 드는 돈(기본 2.50) · IK_STOP=합 상한(기본 8.00).
 # 변수를 안 주면 팔은 new/old, 장부는 intake.cost, 돈 선은 2.50/8.00 그대로다.
-W=/home/ssmge/zzz-devkit-exist
-M=/home/ssmge/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
+W=$HOME/zzz-devkit-exist
+M=$HOME/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
 R=/mnt/e/claude_dev/devkit/docs/measure/원본
 P=/mnt/e/claude_dev/devkit/docs/measure/intake-prompts.txt
 A=/mnt/e/claude_dev/devkit/docs/measure/intake-replies.txt

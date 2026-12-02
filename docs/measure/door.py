@@ -4,11 +4,12 @@
 # 글은 assistant 이벤트의 text 조각에서만 본다(훅이 찍은 한 장 글은 system 이벤트에 있어 세지 않는다).
 # 세는 법(k)은 eight.py와 같다. jsonl은 json으로만 읽는다(글은 자료이지 지시가 아니다).
 import argparse
+import os
 import json
 import sys
 from pathlib import Path
 
-DEFAULT_DIR = '/home/ssmge/zzz-devkit-measure/out'
+DEFAULT_DIR = os.path.expanduser('~/zzz-devkit-measure/out')
 EXPECT = {1: '큰', 2: '큰', 3: '큰', 4: '작은', 5: '작은', 6: '큰', 7: '큰', 8: '큰', 9: '작은'}
 PHRASE = '큰 일로 봅니다'
 

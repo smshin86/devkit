@@ -1,8 +1,8 @@
 #!/bin/bash
 # door.sh <이름> <k> — 문 부탁 시험. door-prompts.txt의 k번째 줄(1~9)을 부탁마다 새 사본에서 한 번 돌린다.
 # 사본은 고르기 전(base) 지점에서 새로 만든다. 사본 안 커밋·뒤 시험·검사는 하지 않는다. 판정은 door.py가 한다.
-W=/home/ssmge/zzz-devkit-exist
-M=/home/ssmge/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
+W=$HOME/zzz-devkit-exist
+M=$HOME/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
 R=/mnt/e/claude_dev/devkit/docs/measure/원본
 P=/mnt/e/claude_dev/devkit/docs/measure/door-prompts.txt
 K=/mnt/e/claude_dev/devkit/kit

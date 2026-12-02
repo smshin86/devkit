@@ -11,8 +11,8 @@ for v in BUDGET SECS P2_STOP; do
   eval "x=\$$v"
   case "$x" in ''|*[!0-9.]*) echo "인자 틀림: $v 는 숫자만(받은 값 [$x])"; exit 9 ;; esac
 done
-W=/home/ssmge/zzz-devkit-exist
-M=/home/ssmge/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
+W=$HOME/zzz-devkit-exist
+M=$HOME/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
 R=/mnt/e/claude_dev/devkit/docs/measure/원본
 MS=/mnt/e/claude_dev/devkit/docs/measure
 Q=${QFILE:-$MS/quiz-q.txt}

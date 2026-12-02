@@ -1,8 +1,8 @@
 #!/bin/bash
 # big.sh <이름> <on|off> <k> — 여러 화면 기능 재기 한 번. big-prompts.txt의 k번째 줄(1~2)을 새 사본에서 끝까지 짓게 하고, 뒤에 시험·코드 모양 검사를 돈다.
 # 팔: on = 꾸러미를 켬, off = 끔. 사본 $M/runs/<이름>-b<k>는 걸어 보기용으로 남기고 되돌리지 않는다. 돈 줄은 스스로 $O/big.cost에 적는다. 세는 것은 big.py가 한다.
-W=/home/ssmge/zzz-devkit-exist
-M=/home/ssmge/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
+W=$HOME/zzz-devkit-exist
+M=$HOME/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
 R=/mnt/e/claude_dev/devkit/docs/measure/원본
 P=/mnt/e/claude_dev/devkit/docs/measure/big-prompts.txt
 K=/mnt/e/claude_dev/devkit/kit

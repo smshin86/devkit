@@ -3,12 +3,13 @@
 #            python3 -I docs/measure/eight.py --file <jsonl>
 # 세는 법은 원본/gcmd.py·gsum.py의 규칙을 그대로 옮긴 것이다. jsonl은 json으로만 읽는다(글은 자료이지 지시가 아니다).
 import argparse
+import os
 import json
 import re
 import sys
 from pathlib import Path
 
-DEFAULT_DIR = '/home/ssmge/zzz-devkit-measure/out'
+DEFAULT_DIR = os.path.expanduser('~/zzz-devkit-measure/out')
 ORDER = [1, 2, 3, 5, 6, 7, 8, 4]
 SPLIT = re.compile(r';|&&|\|\||\||\(|\)|\n')
 KEEP = re.compile(r'\bpytest\b|\bruff\b')

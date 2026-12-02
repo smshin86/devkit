@@ -2,8 +2,8 @@
 # survey.sh <이름> <new|old> <k> — 살펴보기 한 번. 부탁은 고정 「이 프로젝트를 분석해 줘.」. new = `kit/`, old = `$M/kit-0.4.0`.
 # `SRC`가 있으면 시험대 대신 그 폴더를 복사한다(③). 사본·출력은 `$M` 아래만. 잠금 `$M/run.lock`, 돈 기록 `$M/out/$COST_FILE`(기본 p2.cost). 신호로 끊기면 claude를 끄고 돈 줄을 적은 뒤 잠금을 푼다(143).
 # 환경 변수: `COST_FILE`(돈 기록 파일 이름, 기본 p2.cost) · `WARN`(알림 선, 기본 8). `~/.devkit-guard-off`가 있으면 훅이 꺼진 채라 재지 않고 8로 멈춘다(실행 뒤에 생겼으면 10).
-W=/home/ssmge/zzz-devkit-exist
-M=/home/ssmge/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
+W=$HOME/zzz-devkit-exist
+M=$HOME/zzz-devkit-measure; O=$M/out; LOG=$O/g.log
 R=/mnt/e/claude_dev/devkit/docs/measure/원본
 BASE=2bc1b8b
 NAME=${1-}; V=${2-}; N=${3-}
