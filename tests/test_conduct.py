@@ -923,3 +923,58 @@ def test_start_record_line():
 def test_start_effort_router_line_kept():
     t = (KIT / "skills/start/SKILL.md").read_text(encoding="utf-8")
     assert EFFORT_LINE in t.splitlines()
+
+
+# ---------- 0.10.1 T1 ----------
+
+def _head(d):
+    """git init 없이 쓸 만한 .git(HEAD 파일만)을 만든다 — git_top은 git을 부르지 않는다."""
+    (d / ".git").mkdir(parents=True, exist_ok=True)
+    (d / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+
+def _rp(p):
+    return Path(os.path.realpath(str(p)))
+
+
+def test_git_top_walks_up(tmp_path):
+    c = load_conduct()
+    outer = tmp_path / "outer"; _head(outer)
+    sub = outer / "a" / "b"; sub.mkdir(parents=True)
+    assert c.git_top(sub) == _rp(outer)
+    assert c.git_top(outer) == _rp(outer)
+    inner = outer / "inner"; _head(inner)
+    assert c.git_top(inner / "x") == _rp(inner)          # 없는 폴더도 길로 올라간다
+    empty = outer / "e"; (empty / ".git").mkdir(parents=True)   # 빈 .git 폴더는 넘어간다(F14)
+    assert c.git_top(empty) == _rp(outer)
+    wt = outer / "wt"; wt.mkdir(); (wt / ".git").write_bytes(b"gitdir: /x/y\n")   # worktree 꼴
+    assert c.git_top(wt) == _rp(wt)
+    bad = outer / "bad"; bad.mkdir(); (bad / ".git").write_bytes(b"nope\n")
+    assert c.git_top(bad) == _rp(outer)
+    link = tmp_path / "ln"; link.symlink_to(sub)
+    assert c.git_top(link) == _rp(outer)
+    assert c.has_git(outer) is True and c.has_git(empty) is False and c.has_git(wt) is True and c.has_git(bad) is False
+    assert c.has_git(tmp_path / "nope") is False
+
+
+def test_git_top_none(tmp_path):
+    c = load_conduct()
+    if c.git_top(tmp_path) is not None:
+        pytest.skip("임시 폴더가 git 저장소 안에 있다")
+    plain = tmp_path / "plain"; plain.mkdir()
+    assert c.git_top(plain) is None
+    assert c.git_top("\x00") is None
+
+
+def test_home_or_above(tmp_path):
+    c = load_conduct()
+    home = tmp_path / "h" / "me"; home.mkdir(parents=True)
+    assert c.home_or_above(home, home) is True
+    assert c.home_or_above(tmp_path / "h", home) is True
+    assert c.home_or_above(Path("/"), home) is True
+    assert c.home_or_above(home / "p", home) is False
+    assert c.home_or_above(tmp_path / "h" / "meme", home) is False
+    assert c.home_or_above(tmp_path / "other", home) is False
+    link = tmp_path / "ln"; link.symlink_to(home)
+    assert c.home_or_above(link, home) is True
+    assert c.home_or_above(home, None) is False

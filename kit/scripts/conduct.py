@@ -64,6 +64,49 @@ def home_dir(env):
     return None
 
 
+def has_git(folder):
+    """folder/.git이 쓸 만한가. 폴더면 그 안에 보통 파일 HEAD가 있을 때, 파일이면 첫 바이트가 `gitdir:`일 때 참. OSError는 거짓. git 명령을 부르지 않는다."""
+    try:
+        g = os.path.join(str(folder), ".git")
+        if os.path.isdir(g):
+            return os.path.isfile(os.path.join(g, "HEAD"))
+        if os.path.isfile(g):
+            with open(g, "rb") as f:
+                return f.read(7) == b"gitdir:"
+    except Exception:
+        pass
+    return False
+
+
+def git_top(path):
+    """realpath(path)에서 윗폴더로 올라가며 `has_git`이 참인 첫 폴더(Path). 뿌리까지 없거나 어떤 예외든 None.
+
+    git 명령을 부르지 않는다 — `GIT_DIR`로 떼어 둔 저장소는 잰 것 밖이다(설계 3.1)."""
+    try:
+        p = os.path.realpath(str(path))
+        while True:
+            if has_git(p):
+                return Path(p)
+            up = os.path.dirname(p)
+            if up == p:
+                return None
+            p = up
+    except Exception:
+        return None
+
+
+def home_or_above(path, home):
+    """realpath(path)가 홈 폴더이거나 홈의 윗폴더(`/` 포함)면 참. home이 None이거나 예외면 거짓."""
+    try:
+        if home is None:
+            return False
+        p = os.path.realpath(str(path))
+        h = os.path.realpath(str(home))
+        return p == h or h.startswith(p.rstrip(os.sep) + os.sep)
+    except Exception:
+        return False
+
+
 def project_from(text: str) -> Path:
     """훅이 stdin으로 준 JSON의 cwd. 없거나 이상하면 이 프로세스의 현재 폴더."""
     try:
