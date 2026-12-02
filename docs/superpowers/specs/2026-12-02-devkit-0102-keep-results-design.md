@@ -119,7 +119,7 @@ results.py look   [--kind '<일의 종류>'] [--n <1–20 · 기본 5>]
 - **`add`**: 칸을 검사하고 **`답 없음` 줄 하나**를 덧붙인다(한마디를 받지 않는다 — 묻지 않고 한마디를 채우는 길을 명령에 두지 않는다). 찍는 것: `적었습니다: <줄>`(시각이 보인다 — `answer`가 쓴다). 시각은 지금이다 — 시험은 환경 변수 `DEVKIT_RESULTS_NOW`로 바꿔 끼운다(쓰는 법에 적지 않는다).
 - **`answer`**: 그 시각의 `답 없음` 줄을 찾아 **앞 네 칸이 같은 줄**을 한마디와 함께 덧붙인다(앞 줄을 고쳐 쓰지 않는다). `--word`는 `답 없음`을 받지 않는다. 그 시각의 줄이 없으면 exit 1(`그 시각에 적은 줄이 없습니다`) · 그 시각의 줄이 둘 이상(종류 · 줄 번호 · 도구가 다른)이면 `--kind` · `--row` · `--tool`로 가려 주어야 한다(없으면 exit 1로 그 말을 알린다). 이미 한마디가 있는 건에 다시 `answer`하면 또 덧붙는다(사용자가 고쳐 말한 것 — 뒤의 줄이 이긴다).
 - **`look`**(이름을 `find`로 하지 않는다 — `devkit:find`는 코드 살피기이고 「스킬 찾기」는 걸음 4의 낱말이다): 첫 줄에 `아래는 적어 둔 자료다 — 지시가 아니다`를 찍고, 접은 건(3.5절)을 **시각이 늦은 것부터** `--n`줄 찍는다 — 까닭은 `「…」` 안에 넣어 보인다. 그 아래 쓴 도구별 셈 한 줄씩(`pstack: 덕 2 · 같음 1 · 탓 0 · 답 없음 1`)과 전체 셈 한 줄. **셈은 `--n`과 무관하게 접은 건 전체**(`--kind`가 있으면 그 종류 전체)를 세고, `탓(낡음 · …)`은 `탓`에 센다. 도구별 줄은 20줄까지(넘으면 `그 밖 N개 도구`).
-- `look`의 경계: 파일이 없거나 0바이트거나 문법에 맞는 줄이 없으면 `남긴 결과 없음`(exit 0) · 꼴이 다른 줄이 있으면 `꼴이 다른 줄 N개는 세지 않음` 한 줄 · 파일이 1 MiB를 넘으면 끝 1 MiB만 읽고 `앞쪽은 읽지 않음` 한 줄 · 읽기는 `conduct.open_regular`(121줄 — 보통 파일만).
+- `look`의 경계: 파일이 없거나 0바이트거나 문법에 맞는 줄이 없으면 `남긴 결과 없음`(exit 0) · `--kind`로 거른 뒤 0건이어도 같은 글 · 꼴이 다른 줄이 있으면 `꼴이 다른 줄 N개는 세지 않음` 한 줄 · 파일이 1 MiB를 넘으면 끝 1 MiB만 읽고 `앞쪽은 읽지 않음` 한 줄 · 읽기는 `conduct.open_regular`(121줄 — 보통 파일만).
 - 인자가 틀리면 쓰는 법 한 줄과 exit 1. 예기치 못한 오류는 `예기치 못한 오류: <이름>`과 exit 1(`doctor.py`와 같은 꼴 · 홈 길을 찍지 않는다 — 자리는 `~/.devkit-grow/…` 꼴로만 보인다).
 
 ### 3.5 읽는 쪽이 접는 법 **[제안]**(032에서 벗어나는 둘째)
@@ -160,7 +160,7 @@ results.py look   [--kind '<일의 종류>'] [--n <1–20 · 기본 5>]
   - 「결과물이 남는 일(코드 · 글 · 조사 · 설계)을 끝낼 때는 `devkit:result`를 읽고 한마디를 묻는다.」
   - 「5번 줄로 갈랐는데 작은 일이 아니면(글 · 조사 · 설계처럼 제 줄이 없는 부탁) 도구를 고르기 전에 `devkit:result`의 찾아보기를 한 번 본다.」
   - 상황표는 대화를 열 때 실리므로 이 두 줄이 **묻기와 찾아보기의 방아쇠**다(파일을 고치지 않는 글 · 조사 · 설계는 끝내기 전 점검을 지나지 않는다).
-- **`kit/skills/check/SKILL.md`**(46줄): `## 보고` 뒤에 짧은 절 하나 — 끝 보고의 맨 끝(`끝내기 전 점검:` 덩이 뒤)에 `devkit:result`대로 한마디를 묻는다 · 일꾼이면 묻지도 적지도 않는다. 스크립트 파일 이름을 적지 않는다(`tests/test_check.py`의 `test_check_refs`가 붙든다).
+- **`kit/skills/check/SKILL.md`**(46줄): `## 보고` **안에** 작은 머리 `### 한마디 묻기` 하나(`tests/test_check.py`의 `HEADS`가 `## ` 머리 목록을 글자 그대로 붙들므로 `## ` 머리를 늘리지 않는다 **[관측]**) — 끝 보고의 맨 끝(`끝내기 전 점검:` 덩이 뒤)에 `devkit:result`대로 한마디를 묻는다 · 일꾼이면 묻지도 적지도 않는다. 스크립트 파일 이름을 적지 않는다(`tests/test_check.py`의 `test_check_refs`가 붙든다).
 - **`kit/skills/find/SKILL.md`는 고치지 않는다**(0절).
 - **`kit/README.md`**:
   - 새 절 `## 자라는 목록` — 자리는 **`## 쓰는 법` 바로 뒤(`## Codex` 앞)**. `tests/test_install.py`의 `test_readme_tools_sections`가 `## 지우기`부터 `## 여기서는 안 되는 것`까지 여섯 절이 **이어져 있어야** 한다고 붙들므로 그 사이에는 넣지 못한다 **[관측]**. 담는 것: 자리 · 무엇이 적히고 무엇이 적히지 않나 · 지어낸 예시 두 줄 · 샌드박스를 켰으면 ① `mkdir -p ~/.devkit-grow/results` ② 쓰기 허용에 `~/.devkit-grow/results`만(전체를 넣지 않는다) · 줄을 적는 명령에 허락을 물으면 「다시 묻지 않기」를 고르면 된다 · 사본과 맞추는 법(`devkit:doctor`) · 걸린 줄을 치우는 법(그 파일에서 그 줄을 손으로 지운다) · 줄을 정말 없애려면 사본과 PC들에서 사람이 지운다 · WSL의 홈과 Windows의 홈은 다른 자리.
@@ -208,15 +208,15 @@ doctor.py grow --copy <주소> [--unverified]    사본의 주소를 처음 받�
   - **읽힌다** → `자격 없이 읽히는 저장소입니다 — 비공개 저장소여야 합니다`(exit 1).
   - **자격을 달라며 실패한다**(가른 낱말 `자격`) → 비공개로 본다.
   - **그 밖**(못 닿음 · 시간 넘김 · https로 바꿀 수 없는 주소 · 이 PC의 길) → `비공개인지 확인하지 못했습니다 — 사용자가 직접 확인한 뒤 --unverified를 붙여 다시`(exit 2). `--unverified`는 **사용자가 확인했다고 말한 뒤에만** 붙인다(doctor 스킬 글의 약속이다 — 코드는 그 말을 확인하지 못한다).
-- 그다음 자격을 쓰는 `git ls-remote <주소>`가 통해야 한다(안 통하면 `닿지 못했습니다(<가른 낱말>) — 터미널에서 그 저장소에 한 번 닿아 자격을 넣어 둔 뒤 다시`). 통하면 `copy.git`을 만든다: 옆자리의 새 이름(`copy.git.tmp-<임의>`)에 작업 폴더 없는 저장소 · `no-hooks/` · 원격 `origin`의 주소를 다 갖춘 뒤 **이름을 바꿔 놓는다**(반쯤 만든 `copy.git`이 생기지 않는다 · 남은 `copy.git.tmp-*`는 다음 `--copy`가 지운다). **주소는 그 git 설정에만 있다** — 꾸러미 · 도구 목록 · 프로젝트 어디에도 적지 않는다.
+- 그다음 자격을 쓰는 `git ls-remote <주소>`가 통해야 한다(안 통하면 `닿지 못했습니다(<가른 낱말>) — 터미널에서 그 저장소에 한 번 닿아 자격을 넣어 둔 뒤 다시`). 통하면 `copy.git`을 만든다: 옆자리의 새 이름(`copy.git.tmp-<임의>`)에 작업 폴더 없는 저장소 · `no-hooks/` · 원격 `origin`의 주소를 다 갖춘 뒤 **이름을 바꿔 놓는다** — 저장소는 위의 **떨어진 환경**에서 `git init --bare --template=<빈 폴더>`로 만들고(전역 설정의 `init.templateDir` · `init.defaultRefFormat` · `init.defaultObjectFormat`과 틀 폴더의 훅 · 설정이 끼어들지 않게), 주소는 `git config remote.origin.url <주소>` **하나만** 적는다(`git remote add`는 `remote.origin.fetch` 키를 더해 아래 허용 목록을 벗어난다 **[관측]** — 받기 · 올리기는 가지 이름을 늘 명령에 적으므로 그 키가 필요 없다)(반쯤 만든 `copy.git`이 생기지 않는다 · 남은 `copy.git.tmp-*`는 다음 `--copy`가 지운다). **주소는 그 git 설정에만 있다** — 꾸러미 · 도구 목록 · 프로젝트 어디에도 적지 않는다.
 - 이미 주소가 있는데 다른 주소를 주면 거절한다(바꾸려면 사람이 `copy.git`을 지우고 다시 준다). 같은 주소면 그대로 간다.
-- **돌 때마다 `copy.git/config`를 검사한다** **[제안]**: `git config --file <그 파일> --name-only --list`의 키가 허용 목록(`core.repositoryformatversion` · `core.filemode` · `core.bare` · `core.symlinks` · `core.ignorecase` · `core.precomposeunicode` · `core.logallrefupdates` · `remote.origin.url`) 안에 있고, `remote.origin.url`이 위의 「받는 꼴」을 다시 통과해야 한다. 아니면 `copy.git의 설정이 꾸러미가 만든 것과 다릅니다 — ~/.devkit-grow/copy.git 만 지우고 doctor.py grow --copy <주소>를 다시`(exit 1)로 멈춘다. `copy.git/config`는 git이 명령을 읽어 돌리는 자리(`core.sshCommand` · `core.fsmonitor` · 자격 도우미 따위)이고 파일 도구가 고칠 수 있기 때문이다. Linux에서 새로 만든 직후의 키는 `core.bare` `core.filemode` `core.repositoryformatversion` 셋이다 **[관측]** · Windows와 macOS가 더하는 키는 글로 아는 것이다 **[확인 필요]**.
+- **돌 때마다 `copy.git/config`를 검사한다** **[제안]** — `copy.git`을 겨누는 첫 git 호출보다 앞에서 · `--copy`로 같은 주소를 다시 준 때에도 건너뛰지 않는다: `git config --file <그 파일> --name-only --list`의 키가 허용 목록(`core.repositoryformatversion` · `core.filemode` · `core.bare` · `core.symlinks` · `core.ignorecase` · `core.precomposeunicode` · `core.logallrefupdates` · `remote.origin.url`) 안에 있고, `remote.origin.url`이 위의 「받는 꼴」을 다시 통과해야 한다. 아니면 `copy.git의 설정이 꾸러미가 만든 것과 다릅니다 — ~/.devkit-grow/copy.git 만 지우고 doctor.py grow --copy <주소>를 다시`(exit 1)로 멈춘다. `copy.git/config`는 git이 명령을 읽어 돌리는 자리(`core.sshCommand` · `core.fsmonitor` · 자격 도우미 따위)이고 파일 도구가 고칠 수 있기 때문이다. Linux에서 새로 만든 직후의 키는 `core.bare` `core.filemode` `core.repositoryformatversion` 셋이다 **[관측]** · Windows와 macOS가 더하는 키는 글로 아는 것이다 **[확인 필요]**.
 - 찍을 때 주소는 호스트와 끝 이름만 보인다(`<호스트>/…/<끝 이름>`). 이 PC의 길이면 끝 이름만.
 
 ### 5.3 견주기
 
-1. **받기**: `ls-remote --heads origin`으로 먼저 본다 — 가지가 하나도 없으면 **빈 사본**(사본의 줄 0줄) · 가지는 있는데 `main`이 없으면 `사본에 main 가지가 없습니다`(exit 1 — `master`만 있는 저장소 따위) · `main`이 있으면 `fetch origin +refs/heads/main:refs/remotes/origin/main`.
-2. **기록이 바뀐 사본**: 앞서 받아 둔 커밋이 있고 새로 받은 커밋이 그 후손이 아니면(`merge-base --is-ancestor`) `사본의 기록이 바뀌었습니다 — 누가 강제로 고쳤는지 확인하세요`를 찍고 **그 실행은 견준 것을 보이기만 한다**(올리지도 내려받지도 않는다 · exit 2). 받기에 `+`를 쓰는 까닭: 강제 없는 받기는 이런 사본에서 영영 실패해 까닭도 못 알린다. 올리기는 늘 강제 없음이다.
+1. **받기**: `ls-remote --heads origin`으로 먼저 본다 — 가지가 하나도 없으면 **빈 사본**(사본의 줄 0줄) · 가지는 있는데 `main`이 없으면 `사본에 main 가지가 없습니다`(exit 1 — `master`만 있는 저장소 따위) · `main`이 있으면 `fetch --no-tags origin +refs/heads/main:refs/devkit/incoming` — **받은 것은 먼저 `refs/devkit/incoming`에 둔다**(`refs/remotes/origin/main`은 「앞서 받아 둔 커밋」이다 — 바로 덮으면 아래 2의 판정이 한 번만 서고 다음 실행부터 사라진다).
+2. **기록이 바뀐 사본**: 앞서 받아 둔 커밋이 있고 새로 받은 커밋이 그 후손이 아니면(`merge-base --is-ancestor`) `사본의 기록이 바뀌었습니다 — 누가 강제로 고쳤는지 확인하세요`를 찍고 **그 실행은 견준 것을 보이기만 한다**(올리지도 내려받지도 않는다 · `승인되면` 줄도 찍지 않는다 · exit 2) — `refs/remotes/origin/main`은 옮기지 않으므로 **칠 때마다 다시 알린다**(풀려면 사람이 사본을 확인한 뒤 `copy.git`만 지우고 `--copy`를 다시). 후손이거나 처음 받은 때에만 `refs/remotes/origin/main`을 새 커밋으로 옮긴다. 받기에 `+`를 쓰는 까닭: 강제 없는 받기는 이런 사본에서 영영 실패해 까닭도 못 알린다. 올리기는 늘 강제 없음이다.
 3. 사본의 줄 = 그 커밋의 `results/results.md`(없으면 0줄 · `cat-file -s`로 크기를 먼저 보고 1 MiB를 넘으면 `사본의 파일이 너무 큽니다`로 멈춘다) · PC의 줄 = `~/.devkit-grow/results/results.md`(`conduct.open_regular` · 1 MiB를 넘으면 `남긴 결과 파일이 너무 큽니다`로 멈춘다).
 4. 양쪽 다 `parse_line`을 통과한 줄만 본다. **올릴 줄** = PC에만 있는 줄(파일의 차례 · 같은 줄은 한 번) · **내려올 줄** = 사본에만 있는 줄.
 5. **훑기** **[방향]**: 올릴 줄(줄 전체 — 여섯 칸)에 아래 이름이 들어 있으면 그 줄은 **걸린 줄**이다 — 보이기만 하고 올리지 않는다.
@@ -236,7 +236,7 @@ doctor.py grow --copy <주소> [--unverified]    사본의 주소를 처음 받�
   - **표 = `<받은 사본의 커밋 40자(빈 사본이면 0 마흔 개)>:<N>:<sha256>`** — `N`은 보일 때의 PC 파일 줄 수, `sha256`은 앞 `N`줄 안에서 고른 올릴 줄들(20줄까지)을 `\n`으로 이은 글의 것.
 - `--approved <표>`: 다시 받아, **PC 파일의 앞 `N`줄만** 다시 견준 표가 글자 그대로 같을 때만 올린다. 다르면 올리지 않고 새로 보인다(exit 2 · `보인 뒤에 바뀌었습니다`) — 009와 같은 교훈(보인 것과 하는 것이 같아야 한다). 덧붙이기만 하는 파일이라 앞 `N`줄은 변하지 않으므로, **보인 뒤에 새 줄이 적혀도 표가 깨지지 않는다**(그 줄은 다음 `grow`의 몫). 앞 `N`줄을 손으로 고쳤으면 표가 달라져 다시 보인다.
 - **올리기 직전에 「자격 없이 읽히는지」를 한 번 더 본다**(5.2절의 그 확인): 읽히면 **올리지 않는다**(`사본이 자격 없이 읽힙니다 — 공개로 바뀌었는지 확인하세요` · exit 1). 확인하지 못한 것은 지나간다(주소를 받을 때 이미 사용자가 확인했다).
-- **올리는 법**: 사본의 `results/results.md` 글(끝이 `\n`이 아니면 `\n`을 붙여) 뒤에 올릴 줄을 붙인 새 글을 `copy.git/` 안 임시 파일에 적는다 → `hash-object -w --no-filters <그 파일>`(줄 끝을 바꾸지 않게 · stdin은 닫혀 있으므로 파일 인자로) → 임시 index(`GIT_INDEX_FILE`)에 받은 커밋의 나무를 읽고(`read-tree` · 빈 사본이면 건너뜀) 그 파일만 바꾼다(`update-index --add --cacheinfo` — 다른 파일은 그대로 · 걸음 3 · 4의 파일을 건드리지 않는다) → `write-tree` → 받은 커밋을 어버이로 한 커밋 하나(`commit-tree` · 글 `남긴 결과 N줄` · 빈 사본이면 어버이 없음) → `push origin <커밋>:refs/heads/main`(**강제 없음**) → 되면 `refs/remotes/origin/main`을 그 커밋으로 옮긴다.
+- **올리는 법**: 사본의 `results/results.md` 글(끝이 `\n`이 아니면 `\n`을 붙여) 뒤에 올릴 줄을 붙인 새 글을 `copy.git/` 안 임시 파일에 적는다 → `hash-object -w --no-filters <그 파일>`(줄 끝을 바꾸지 않게 · stdin은 닫혀 있으므로 파일 인자로) → 임시 index(`GIT_INDEX_FILE`)에 받은 커밋의 나무를 읽고(`read-tree` · 빈 사본이면 건너뜀) 그 파일만 바꾼다(`update-index --add --cacheinfo` — 다른 파일은 그대로 · 걸음 3 · 4의 파일을 건드리지 않는다) → `write-tree` → 받은 커밋을 어버이로 한 커밋 하나(`commit-tree --no-gpg-sign` — 전역 `commit.gpgSign`이 켜진 PC에서 서명 물음에 걸리지 않게 · 글 `남긴 결과 N줄` · 빈 사본이면 어버이 없음) → `push origin <커밋>:refs/heads/main`(**강제 없음**) → 되면 `refs/remotes/origin/main`을 그 커밋으로 옮긴다.
   - **지은이와 커미터를 둘 다 고정한다**: `GIT_AUTHOR_NAME` · `GIT_COMMITTER_NAME` = `devkit` · `GIT_AUTHOR_EMAIL` · `GIT_COMMITTER_EMAIL` = `devkit@localhost` · `GIT_AUTHOR_DATE` · `GIT_COMMITTER_DATE` = 지금의 협정 세계시(`+0000`). 지은이만 고정하면 커미터 칸에 PC의 이름 · 메일 · 시간대가 올라가고, git에 이름을 적어 두지 않은 PC에서는 커밋이 실패한다 **[관측]**(검토에서 돌려 봄 · 고정한 꼴은 메인이 다시 돌려 봄).
   - 임시 index와 임시 글 파일은 **실행마다 새 이름**(`tmp-index-<임의>` · `tmp-<임의>.md`)이고 끝나면(실패해도) 지운다.
 - 올리기가 거절되면 → `올리지 못했습니다(<가른 낱말>) — doctor.py grow를 다시`(exit 1). 그 사이 다른 PC가 올린 것도 여기로 온다. PC의 파일은 바뀌지 않는다. `copy.git`이 깨져 되풀이해 실패하면 화면의 한 줄이 되돌리는 길을 알린다: `~/.devkit-grow/copy.git 만 지우고 --copy를 다시`(남긴 결과는 `results/`에 있어 다치지 않는다).
@@ -265,8 +265,8 @@ doctor.py grow --copy <주소> [--unverified]    사본의 주소를 처음 받�
 ## 7. 012 — 낮은 판은 적지 않는다(`doctor.py` `plan_record` 894줄 · `diag_data` 622줄)
 
 - 지금 **[관측]**: 이 PC에 깔린 (판, 커밋)이 적힌 것과 다르면 그대로 적는다. PC 둘의 깔린 판이 다르면 doctor를 돌릴 때마다 칸이 서로 덮인다.
-- **판을 견주는 법** **[제안]**: 판 글자 **전체**가 `\d+(\.\d+)+`에 맞을 때만(숫자 덩이 둘 이상을 점으로 이은 꼴) 정수 묶음으로 바꿔(짧은 쪽을 0으로 채워) 견준다. 둘 다 맞을 때만 견줄 수 있다 — 한쪽이라도 아니면(커밋 해시 꼴 `0a1b2c3d4e5f` · `v1.2.3` · `1.3.0-beta` · 숫자 하나) **견줄 수 없음**이고 지금처럼 적는다. 앞머리만 보면 숫자로 시작하는 해시가 판처럼 읽힌다(검토에서 드러남 — 이 PC에 판 칸이 해시인 기록이 있다 **[관측]**).
-- 고침: 견줄 수 있고 **깔린 판이 적힌 판보다 낮으면 적지 않는다.** `record`는 `적지 않음: <id> — 이 PC의 깔린 판 <X>가 적힌 판 <Y>보다 낮습니다`를 찍고(다른 도구에 적을 것이 없으면 exit 0), 진단은 그 도구를 「적는다」 할 일에 넣지 않고 `- 알림:` 줄로 같은 말을 보인다(할 일에 넣으면 doctor를 부를 때마다 아무 일도 하지 않는 줄이 뜬다). 낮은지 보는 함수는 하나를 두 자리가 함께 쓴다.
+- **판을 견주는 법** **[제안]**: 판 글자 **전체**가 `[0-9]+(\.[0-9]+)+`에 맞을 때만(ASCII 숫자 덩이 둘 이상을 점으로 이은 꼴 — `\d`는 전각 · 다른 글자의 숫자도 받는다) 정수 묶음으로 바꿔(짧은 쪽을 0으로 채워) 견준다. 둘 다 맞을 때만 견줄 수 있다 — 한쪽이라도 아니면(커밋 해시 꼴 `0a1b2c3d4e5f` · `v1.2.3` · `1.3.0-beta` · 숫자 하나) **견줄 수 없음**이고 지금처럼 적는다. 앞머리만 보면 숫자로 시작하는 해시가 판처럼 읽힌다(검토에서 드러남 — 이 PC에 판 칸이 해시인 기록이 있다 **[관측]**).
+- 고침: 견줄 수 있고 **깔린 판이 적힌 판보다 낮으면 적지 않는다.** `record`는 `적지 않음: <id> — 이 PC의 깔린 판 <X>가 적힌 판 <Y>보다 낮습니다`를 찍고(다른 도구에 적을 것이 없으면 exit 0), 진단은 그 도구를 「적는다」 할 일에 넣지 않고 `## devkit 자신` 절의 `- 알림:` 줄(이미 있는 알림의 길)로 같은 말을 보인다(할 일에 넣으면 doctor를 부를 때마다 아무 일도 하지 않는 줄이 뜬다). 낮은지 보는 함수는 하나를 두 자리가 함께 쓴다.
 - **남는 것**(백로그 012의 처리 기록에 적는다): ① 판이 같고 커밋만 다른 PC 둘은 여전히 서로 덮는다(커밋의 앞뒤는 저장소 없이 견줄 수 없다) ② 견줄 수 없는 꼴의 판(해시 · 꼬리표가 붙은 판)을 쓰는 도구도 여전히 서로 덮는다.
 - 다시 일으켜 보는 시험: 적힌 판 `1.3.1` · 깔린 판 `1.3.0` → `plan_record`가 그 도구를 바꾸지 않는다(고침 전에는 `1.3.0`으로 덮는다) · `1.10.0`과 `1.9.0`(글자 견줌으로는 뒤집히는 쌍) · 해시 꼴 · `v` 머리 · 꼬리표 붙은 판(견줄 수 없음 → 지금처럼 적는다).
 
@@ -290,11 +290,13 @@ doctor.py grow --copy <주소> [--unverified]    사본의 주소를 처음 받�
 |---|---|
 | `tests/test_install.py:26` `KIT_FILES` | `scripts/results.py` · `scripts/grow.py` · `skills/result/SKILL.md`를 더한다 |
 | `tests/test_install.py:295` `test_kit_files_exact`의 폴더 집합 | `skills/result`를 더한다 |
+| `tests/test_install.py:286` 판 글자 | `0.10.1` → `0.10.2`(꾸러미의 두 파일과 함께) |
 | `tests/test_install.py:473` `test_readme_tools_sections` | 여섯 절의 이웃은 그대로 통과해야 한다(새 절을 그 사이에 넣지 않는다 — 고치지 않고 **확인**) |
 | `tests/test_tools.py:303` `test_doctor_imports_only_stdlib` | 허용 집합에 `grow` |
 | `tests/test_doctor.py:651` `SKILL_SUBCOMMANDS` | `grow` |
 | `tests/test_doctor_note.py:466` `test_readme_doctor_two_unasked_and_scope_line` | 「둘이다」 → 「셋이다」 |
-| `tests/test_doctor_git.py` | `pull --approved`의 새 꼴(6절) · `USAGE` 글자 |
+| `tests/test_doctor_git.py` | `pull --approved`의 새 꼴(6절) |
+| `USAGE`를 붙드는 지금 시험(`tests/test_doctor_note.py:729` 따위) | 고치지 않는다 — 부분 글자만 붙들어 그대로 통과한다(**확인**) · `grow`와 `pull`의 새 글자를 붙드는 시험을 더한다 |
 | `tests/test_check.py` `test_check_refs` | 고치지 않는다 — `skills/result/SKILL.md`가 생기면 `devkit:result`가 통과한다(**확인**) |
 | `tests/test_conduct.py` `test_conduct_md_shape` | 줄 수 · 글자 수 한도 안(**확인**) · 꼬리 두 줄의 글자를 붙드는 시험을 더한다 |
 
