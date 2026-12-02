@@ -770,6 +770,33 @@ def test_add_submodule_root_not_overlap(doctor, tmp_path, env):
     assert exclude_count(sub) == 1
 
 
+def test_add_refuses_gitlink_inside_inner(doctor, tmp_path, env):
+    outer = mkgit(tmp_path, env, "outer")
+    (outer / "r.txt").write_text("r", encoding="utf-8"); commit_all(env, outer)
+    inner = outer / "inner"; inner.mkdir()
+    git(env, inner, "init", "-q", "-b", "main")
+    (inner / "f.txt").write_text("f", encoding="utf-8"); commit_all(env, inner)
+    head = git(env, inner, "rev-parse", "HEAD").strip()
+    git(env, outer, "update-index", "--add", "--cacheinfo", "160000,%s,inner/deps/lib" % head)
+    assert git(env, outer, "ls-files", "-s", "--", "inner/").startswith("160000 ")      # 발판: 바깥이 inner 안쪽 gitlink 한 줄만 올려 둠
+    before, ex = snap(outer), exclude_bytes(inner)
+    assert doctor.note_add(inner) == (1, doctor.MSG_OVERLAP)
+    assert not (inner / "CLAUDE.local.md").exists()
+    assert snap(outer) == before and exclude_bytes(inner) == ex
+
+
+def test_add_submodule_root_korean_path_not_overlap(doctor, tmp_path, env):
+    outer = mkgit(tmp_path, env, "outer")
+    (outer / "r.txt").write_text("r", encoding="utf-8"); commit_all(env, outer)
+    sub = outer / "한글폴더"; sub.mkdir()
+    git(env, sub, "init", "-q", "-b", "main")
+    (sub / "f.txt").write_text("f", encoding="utf-8"); commit_all(env, sub)
+    head = git(env, sub, "rev-parse", "HEAD").strip()
+    git(env, outer, "update-index", "--add", "--cacheinfo", "160000,%s,한글폴더" % head)
+    assert git(env, outer, "ls-files", "-s", "--", "한글폴더/").startswith("160000 ")
+    assert doctor._note_facts(sub, tmp_path / "home", env=env)["why"] != doctor.MSG_OVERLAP
+
+
 def test_leak_false_when_git_cannot_answer(doctor, tmp_path, env):
     p = tmp_path / "brk"
     (p / ".git").mkdir(parents=True); (p / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")

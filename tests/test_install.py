@@ -407,9 +407,11 @@ def test_tilde_home_itself(tmp_path, monkeypatch):
     e = make_env(tmp_path)
     home = Path(e["HOME"]); home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    assert install._tilde(home) == "~"
-    assert install._tilde(home / "p") == "~/p"
-    assert install._tilde(tmp_path / "other") == str(tmp_path / "other")
+    rh = Path(os.path.realpath(str(home)))      # tmp가 심볼릭 링크를 지나는 OS에서도 홈은 풀린 길로 견준다
+    assert install._tilde(rh) == "~"
+    assert install._tilde(rh / "p") == "~/p"
+    other = Path(os.path.realpath(str(tmp_path))) / "other"
+    assert install._tilde(other) == str(other)
     # 홈에서 --remove: 「설정에서 뺀 곳」에 홈 길 전체(계정 이름이 든 길)가 찍히지 않는다
     r = subprocess.run([sys.executable, str(SCRIPT), "--remove"], env=e, cwd=str(home), stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, encoding="utf-8", timeout=60)

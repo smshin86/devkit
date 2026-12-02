@@ -1503,11 +1503,13 @@ def _note_facts(project, home, env=None):
     outer = c.git_top(Path(top).parent)
     if outer is not None:
         rel = os.path.relpath(os.path.realpath(top), str(outer)).replace(os.sep, "/")
-        rc, out = _git(outer, "ls-files", "-s", "--", rel + "/", env_extra=dict(env or {}, GIT_LITERAL_PATHSPECS="1"))
+        rc, out = _git(outer, "ls-files", "-s", "-z", "--", rel + "/", env_extra=dict(env or {}, GIT_LITERAL_PATHSPECS="1"))
         if rc != 0:
             f["why"] = MSG_GIT_UNREADABLE
             return f
-        if any(l.strip() and not l.startswith("160000 ") for l in out.splitlines()):     # 서브모듈처럼 gitlink 한 줄(mode 160000)은 세지 않는다
+        # 서브모듈처럼 안쪽 저장소 맨 위 자신의 gitlink 한 줄(mode 160000 · 경로가 rel과 같음)만 세지 않는다 — 그 밖의 항목은 겹침
+        # (-z: core.quotePath가 한글 경로를 따옴표로 싸지 않게)
+        if any(e and not (e.startswith("160000 ") and e.partition("\t")[2] == rel) for e in out.split("\0")):
             f["why"] = MSG_OVERLAP
             return f
     if _note_pattern_char(prefix):

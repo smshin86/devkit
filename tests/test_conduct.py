@@ -1009,6 +1009,16 @@ def test_reaches_record_at_root(tmp_path, monkeypatch):
     assert c.reaches(rec, proj) is False        # 기록 자리 아래의 제 git 저장소는 여전히 넘지 않는다
 
 
+def test_reaches_top_with_trailing_sep(tmp_path, monkeypatch):
+    # git_top이 끝에 구분자가 붙은 길을 돌려줘도 기록 자리 == git 맨 위이면 닿는다
+    c = load_conduct()
+    proj = tmp_path / "p"; proj.mkdir()
+    a = os.path.realpath(str(proj))
+    rec = {"scope": "project", "projectPath": str(proj)}
+    monkeypatch.setattr(c, "git_top", lambda p: str(a) + os.sep)
+    assert c.reaches(rec, proj) is True
+
+
 def test_hook_tool_line_stops_at_own_git(tmp_path):
     # 바깥 저장소 맨 위에 깐 도구: 제 .git 없는 하위 폴더에는 실리고, 제 git 저장소인 하위 폴더에는 「다른 폴더에만 깔림」
     w = fake_world(tmp_path)
@@ -1107,12 +1117,13 @@ def test_open_regular_binary_flag(tmp_path, monkeypatch):
     c = load_conduct()
     f = tmp_path / "f"; f.write_bytes(b"a\r\nb\x1a")
     fake_bit = 0x40000000
+    real_binary = getattr(os, "O_BINARY", 0)      # 진짜 O_BINARY가 있는 OS(Windows)에서는 그 비트로 연다
     seen = []
     real_open = os.open
 
     def spy(path, flags, *a, **kw):
         seen.append(flags)
-        return real_open(path, flags & ~fake_bit, *a, **kw)
+        return real_open(path, (flags & ~fake_bit) | real_binary, *a, **kw)
 
     monkeypatch.setattr(os, "O_BINARY", fake_bit, raising=False)
     monkeypatch.setattr(os, "open", spy)

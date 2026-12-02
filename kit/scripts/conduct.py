@@ -180,7 +180,7 @@ def reaches(rec, project):
         if not (b == a or b.startswith(stem)):
             return False
         top = git_top(b)                                       # 기록 자리 아래의 제 git 저장소는 넘지 않는다(F12)
-        if top is not None and str(top) != a and str(top).startswith(stem):
+        if top is not None and str(top).rstrip(os.sep) + os.sep != stem and str(top).startswith(stem):
             return False
         return True
     except Exception:
