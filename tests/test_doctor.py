@@ -359,12 +359,13 @@ def test_diag_tool_fields_shown(doctor, tmp_path):
     data = dd(doctor, w, repo)
     t = next(x for x in data["tools"] if x["id"] == "superpowers")
     assert t["scope"] == "local" and t["version"] == "7.0.2" and t["commit"] == "b" * 40
-    assert t["checked_commit"] == "22f0b463e7a5e579904dd6211a520321035526f7"
+    want = next(x for x in json.loads((repo / "kit" / "tools.json").read_text(encoding="utf-8"))["tools"] if x["id"] == "superpowers")["checked_commit"]
+    assert t["checked_commit"] == want
     m = next(x for x in data["tools"] if x["id"] == "pstack")
     assert m["scope"] == "" and m["version"] == "" and m["commit"] == ""
     text = doctor.diag_text(data)
     line = next(l for l in text.splitlines() if l.startswith("- superpowers"))
-    assert "local" in line and "7.0.2" in line and "bbbbbbb" in line and "22f0b46" in line
+    assert "local" in line and "7.0.2" in line and "bbbbbbb" in line and want[:7] in line
 
 
 def test_diag_record_todo(doctor, tmp_path):
@@ -961,3 +962,11 @@ def test_dead_real_table_zero_and_sample_fits(doctor, tmp_path):
     k = kit_copy(tmp_path)
     m = doctor.measure(k, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])
     assert m["dead"] == [] and m["table_lines"] <= doctor.LIMIT_LINES and m["table_chars"] <= doctor.LIMIT_CHARS
+
+
+# ---------- 0.10.1 T15 ----------
+
+def test_skill_test_break_line():
+    lines = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+    i = next(i for i, l in enumerate(lines) if l.startswith("- 승인받은 글·코드 고침"))
+    assert lines[i + 1] == "- 시험이 깨지면 시험 파일을 스스로 고치지 않는다 — 멈추고, 깨진 시험 이름과 함께 알린다(그 고침은 커밋·푸시하지 않는다)."

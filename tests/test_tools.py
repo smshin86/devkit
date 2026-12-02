@@ -24,34 +24,27 @@ EXPECTED = {
         "id": "superpowers", "repo": "obra/superpowers", "license": "MIT", "plugin": "superpowers@claude-plugins-official",
         "install": ["claude plugin marketplace add anthropics/claude-plugins-official --scope local",
                     "claude plugin install superpowers@claude-plugins-official --scope local"], "call": "skill",
-        "probe": ["skills/writing-plans/SKILL.md"], "read": [], "read_sha256": {}, "use": False,
-        "checked_version": "7.0.2", "checked_commit": "22f0b463e7a5e579904dd6211a520321035526f7", "checked_on": "2026-11-26"},
+        "probe": ["skills/writing-plans/SKILL.md"], "read": [], "use": False},
     "mattpocock-skills": {
         "id": "mattpocock-skills", "repo": "mattpocock/skills", "license": "MIT", "plugin": "mattpocock-skills@claude-plugins-official",
         "install": ["claude plugin marketplace add anthropics/claude-plugins-official --scope local",
                     "claude plugin install mattpocock-skills@claude-plugins-official --scope local"], "call": "skill",
-        "probe": ["skills/productivity/grilling/SKILL.md", "skills/engineering/domain-modeling/SKILL.md"], "read": [], "read_sha256": {},
-        "use": True, "checked_version": "1.3.1", "checked_commit": "49dd158d1076134a641b33efb035946536778336", "checked_on": "2026-11-26"},
+        "probe": ["skills/productivity/grilling/SKILL.md", "skills/engineering/domain-modeling/SKILL.md"], "read": [],
+        "use": True},
     "pstack": {
         "id": "pstack", "repo": "cursor/plugins", "license": "MIT", "plugin": "pstack@cursor-plugins",
         "install": ["claude plugin marketplace add cursor/plugins --scope local", "claude plugin install pstack@cursor-plugins --scope local"],
         "call": "read",
         "probe": [".claude-plugin/plugin.json", PB + "bug-fix.md", PB + "perf-issue.md", PB + "visual-parity.md", PB + "autonomous-run.md", PB + "babysit.md"],
         "read": [PB + "bug-fix.md", PB + "perf-issue.md", PB + "visual-parity.md", PB + "autonomous-run.md", PB + "babysit.md"],
-        "read_sha256": {
-            PB + "bug-fix.md": "eef68686ea0128d36979c39ce88f5cd5c248eb4e58f1ca3229692b9902961170",
-            PB + "perf-issue.md": "0eb3130e34798cdc0971eb1b3582856cb81023ccab0abeb64301458660be15a1",
-            PB + "visual-parity.md": "950ca51999a6454c98eee6bcbc3d1bbe501a4e3a5d5439b6f6ddc378991b256c",
-            PB + "autonomous-run.md": "613c7b3079779ecfa27e1fb41a082711b5a1207e720b87f75c3aaa9b25aac480",
-            PB + "babysit.md": "06fed1fa997c8899d7365fb0f21c0177084fcb8d0561841d2eca753660f63a85"},
-        "use": True, "checked_version": "0.15.50", "checked_commit": "43fc4fd50d73f4f32cca95cf8563a4c7b24b80c9", "checked_on": "2026-12-01"},
+        "use": True},
     "effort-router": {
         "id": "effort-router", "repo": "acc0mplish/Effort-Router", "license": "NONE", "plugin": "",
         "install": ["hand", "https://github.com/acc0mplish/Effort-Router"], "call": "agent",
         "probe": ["skills/effort-router/SKILL.md", "agents/coder-medium.md", "agents/core-xhigh.md", "agents/implement-med.md",
                   "agents/implement-xhigh.md", "agents/ops-supervisor.md", "agents/plan-adversary-xhigh.md", "agents/plan-high.md",
                   "agents/plan-xhigh.md", "agents/review-pr-high.md", "agents/review-pr-xhigh.md", "agents/security-audit.md"],
-        "read": [], "read_sha256": {}, "use": True, "checked_version": "", "checked_commit": "73d3712", "checked_on": "2026-11-26"},
+        "read": [], "use": True},
 }
 
 
@@ -59,8 +52,22 @@ def real():
     return json.loads(TOOLS.read_text(encoding="utf-8"))
 
 
+FACT_KEYS = ("checked_version", "checked_commit", "checked_on", "read_sha256")
+
+
+def assert_tools_file_ok(path):
+    """진짜 도구 목록과 사본에 같은 견줌을 건다 — 사실 칸은 꼴(check_shape)만, 나머지 칸은 글자 그대로(019)."""
+    data = doctor.load_tools(Path(path))
+    assert data is not None
+    assert doctor.check_shape(data) == []
+    tools = data["tools"]
+    assert [t["id"] for t in tools] == list(EXPECTED)
+    for t in tools:
+        assert {k: v for k, v in t.items() if k not in FACT_KEYS} == EXPECTED[t["id"]], t["id"]
+
+
 def test_tools_json_shape_ok():
-    assert doctor.check_shape(doctor.load_tools(TOOLS)) == []
+    assert_tools_file_ok(TOOLS)
 
 
 def test_tools_json_bytes():
@@ -79,10 +86,34 @@ def test_tools_ids_and_calls():
 
 
 def test_tools_known_values():
-    tools = real()["tools"]
-    assert [t["id"] for t in tools] == list(EXPECTED)
-    for tool in tools:
-        assert tool == EXPECTED[tool["id"]], tool["id"]
+    assert_tools_file_ok(TOOLS)
+
+
+def _facts_changed(tmp_path, mutate=None):
+    data = real()
+    for t in data["tools"]:
+        t["checked_on"] = "2026-12-24"
+        t["checked_version"] = "9.9.9"
+        t["checked_commit"] = "f" * 40
+        t["read_sha256"] = {k: "e" * 64 for k in t["read_sha256"]}
+    data["tools"][1]["checked_commit"] = ""          # record가 적을 수 있는 빈 커밋(F11)
+    if mutate:
+        mutate(data)
+    p = tmp_path / "tools.json"
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def test_fact_cells_can_change(tmp_path):
+    assert_tools_file_ok(_facts_changed(tmp_path))
+
+
+@pytest.mark.parametrize("key,value", [("checked_on", "2026-02-30"), ("checked_commit", "zz"), ("checked_version", "a b")])
+def test_fact_cells_bad_shape_fails(tmp_path, key, value):
+    def bad(d):
+        d["tools"][0][key] = value
+    with pytest.raises(AssertionError):
+        assert_tools_file_ok(_facts_changed(tmp_path, bad))
 
 
 def test_tools_no_placeholders():
