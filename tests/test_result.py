@@ -56,7 +56,34 @@ def test_result_examples_quoted():
     for l in t.splitlines():
         if re.search(r"results\.py (add|answer|look)", l) and "탓(낡음" in l:
             assert "'탓(낡음" in l, l
-    assert "--word '탓(낡음 · 가벼움)'" in t and "--kind '새로 만들기'" in t and "look --kind '조사'" in t
+    assert "--word '탓'" in t and "--kind '새로 만들기'" in t and "look --kind '조사'" in t
+    assert "탓(낡음 · 가벼움)" in t and "탓(낡음 · 무거움)" in t
+
+
+def test_result_every_option_value_in_commands_single_quoted():
+    cmds = [l for l in text().splitlines() if re.search(r"results\.py (add|answer|look)", l)]
+    assert len(cmds) >= 3
+    seen = set()
+    for l in cmds:
+        for m in re.finditer(r"--(kind|row|tool|word|why|at|n) (.)", l):
+            seen.add(m.group(1))
+            assert m.group(2) == "'", (l, m.group(0))
+    assert {"kind", "row", "tool", "word", "why", "at"} <= seen
+
+
+def test_result_answer_example_does_not_pick_the_branch():
+    answers = commands("answer")
+    assert len(answers) == 1
+    argv = answers[0]
+    assert argv[argv.index("--word") + 1] == "탓"
+
+
+def test_result_branch_only_when_user_said_old():
+    t = text()
+    assert "말한 때에만" in t
+    for l in t.splitlines():
+        if "말한 때에만" in l:
+            assert "탓(낡음 · 가벼움)" in l and "탓(낡음 · 무거움)" in l and "`탓`만" in l
 
 
 def test_result_refs_and_words():

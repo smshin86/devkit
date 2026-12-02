@@ -120,10 +120,70 @@ def test_name_hit_rules():
     assert results.name_hit("앞 demo-app.", ["demo-app"])
 
 
+@pytest.mark.parametrize("text", ["demo-app에서 막힘", "demo-app이 느림", "demo-app을 고침", "고친 demo-app의 탓"])
+def test_name_hit_catches_attached_korean_particle(text):
+    assert results.name_hit(text, ["demo-app"])
+
+
+@pytest.mark.parametrize("text", ["demo-apps가 느림", "mydemo-app", "가demo-app", "demo-app2에서", "demo-appx"])
+def test_name_hit_latin_or_front_hangul_still_blocks(text):
+    assert not results.name_hit(text, ["demo-app"])
+
+
+def test_name_hit_three_char_name_still_passes_with_particle():
+    assert not results.name_hit("abc에서 막힘", ["abc"])
+
+
+def test_answer_refuses_name_with_attached_particle(tmp_path):
+    cwd = tmp_path / "demo-app"
+    run(tmp_path, "add", "--kind", "고치기", "--row", "1", "--tool", "pstack", cwd=cwd)
+    before = file_text(tmp_path)
+    for why in ("demo-app에서 막힘", "demo-app이 느림"):
+        rc, out, _ = run(tmp_path, "answer", "--at", NOW, "--word", "탓", "--why", why, cwd=cwd)
+        assert (rc, out) == (1, "이름이 들어 있어 적지 않았습니다\n"), why
+        assert file_text(tmp_path) == before
+
+
 def test_names_here(tmp_path):
     env = {"HOME": str(tmp_path / "acct-name"), "CLAUDE_PROJECT_DIR": str(tmp_path / "proj-one")}
     assert results.names_here(env, str(tmp_path / "cwd-dir")) == ["acct-name", "proj-one", "cwd-dir"]
     assert results.names_here({}, "") == []
+
+
+def test_names_here_adds_repo_top_folder_from_subfolder(tmp_path):
+    top = tmp_path / "demo-shop"
+    (top / ".git").mkdir(parents=True)
+    (top / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    deep = top / "src" / "deep"
+    deep.mkdir(parents=True)
+    env = {"HOME": str(tmp_path / "acct-name")}
+    names = results.names_here(env, str(deep))
+    assert "demo-shop" in names and "deep" in names and "acct-name" in names
+
+
+def test_names_here_outside_repo_unchanged(tmp_path):
+    plain = tmp_path / "plain" / "sub"
+    plain.mkdir(parents=True)
+    env = {"HOME": str(tmp_path / "acct-name")}
+    assert results.names_here(env, str(plain)) == ["acct-name", "sub"]
+
+
+def test_answer_refuses_repo_top_name_from_subfolder_without_project_dir(tmp_path):
+    top = tmp_path / "demo-shop"
+    (top / ".git").mkdir(parents=True)
+    (top / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    deep = top / "src" / "deep"
+    deep.mkdir(parents=True)
+    run(tmp_path, "add", "--kind", "고치기", "--row", "1", "--tool", "pstack", cwd=deep)
+    before = file_text(tmp_path)
+    env = env_for(tmp_path)
+    assert "CLAUDE_PROJECT_DIR" not in env
+    rc, out, _ = run(tmp_path, "answer", "--at", NOW, "--word", "탓", "--why", "demo-shop에서 막힘", cwd=deep, env=env)
+    assert (rc, out) == (1, "이름이 들어 있어 적지 않았습니다\n")
+    assert "demo-shop" not in out
+    assert file_text(tmp_path) == before
+    rc, out, _ = run(tmp_path, "add", "--kind", "고치기", "--row", "1", "--tool", "demo-shop", cwd=deep, env=env)
+    assert (rc, out) == (1, "이름이 들어 있어 적지 않았습니다\n")
 
 
 # ---------- 쓰기 · 읽기 · 접기 ----------
@@ -223,6 +283,31 @@ def test_append_folder_exists_hint(tmp_path):
         assert results.append_lines(h, [EX1]) == ("PermissionError", results.MSG_SANDBOX)
     finally:
         d.chmod(0o700)
+
+
+@pytest.mark.parametrize("which", [".devkit-grow", "results"])
+def test_append_folder_place_is_file_no_hint(tmp_path, which):
+    h = mkhome(tmp_path)
+    if which == ".devkit-grow":
+        (h / ".devkit-grow").write_text("파일", encoding="utf-8")
+    else:
+        (h / ".devkit-grow").mkdir()
+        (h / ".devkit-grow" / "results").write_text("파일", encoding="utf-8")
+    assert results.append_lines(h, [EX1]) == ("폴더 자리에 파일", None)
+
+
+@pytest.mark.parametrize("which", [".devkit-grow", "results"])
+def test_write_failure_folder_place_is_file_one_line(tmp_path, which):
+    h = tmp_path / "home"
+    h.mkdir()
+    if which == ".devkit-grow":
+        (h / ".devkit-grow").write_text("파일", encoding="utf-8")
+    else:
+        (h / ".devkit-grow").mkdir()
+        (h / ".devkit-grow" / "results").write_text("파일", encoding="utf-8")
+    rc, out, _ = run(tmp_path, "add", "--kind", "고치기", "--row", "2", "--tool", "pstack")
+    assert rc == 1
+    assert out == "적지 못했습니다(폴더 자리에 파일) — 적으려던 줄: - 2026-12-02 05:03:27Z | 고치기 | 2 | pstack | 답 없음 | -\n"
 
 
 def test_hint_texts_exact():
@@ -489,6 +574,28 @@ def test_no_home(tmp_path):
         assert (rc, out) == (1, "홈 폴더를 찾지 못했습니다\n")
 
 
+def test_no_home_answer(tmp_path):
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DEVKIT_RESULTS_NOW": NOW}
+    for args in (["answer", "--at", NOW, "--word", "덕"],
+                 ["answer", "--at", NOW, "--word", "탓", "--why", "느림", "--kind", "고치기", "--row", "2", "--tool", "pstack"]):
+        rc, out, _ = run(tmp_path, *args, env=env)
+        assert (rc, out) == (1, "홈 폴더를 찾지 못했습니다\n"), args
+    assert not (tmp_path / ".devkit-grow").exists()
+
+
+def test_no_home_answer_bad_args_say_usage(tmp_path):
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DEVKIT_RESULTS_NOW": NOW}
+    rc, out, _ = run(tmp_path, "answer", "--bogus", "덕", env=env)
+    assert (rc, out) == (1, results.USAGE + "\n")
+
+
+def test_relative_home_counts_as_no_home(tmp_path):
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DEVKIT_RESULTS_NOW": NOW, "HOME": "rel/home", "USERPROFILE": "rel/home"}
+    rc, out, _ = run(tmp_path, "answer", "--at", NOW, "--word", "덕", env=env)
+    assert (rc, out) == (1, "홈 폴더를 찾지 못했습니다\n")
+    assert not (tmp_path / "work" / "rel").exists()
+
+
 def test_write_failure_prints_line(tmp_path):
     h = tmp_path / "home"
     h.mkdir()
@@ -499,7 +606,7 @@ def test_write_failure_prints_line(tmp_path):
     assert first.startswith("적지 못했습니다(")
     assert ") — 적으려던 줄: - 2026-12-02 05:03:27Z | " in first
     assert str(h) not in out and str(tmp_path) not in out
-    assert results.MSG_NO_FOLDER in out.splitlines()
+    assert out.splitlines() == [first]
 
 
 def test_write_failure_symlink_has_no_hint(tmp_path):

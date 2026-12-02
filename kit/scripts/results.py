@@ -139,18 +139,21 @@ def format_line(cells):
 
 
 def name_hit(text, names):
-    """text에 이름(4자 이상만)이 낱말 경계에서 들어 있나. 대소문자를 가리지 않는다."""
+    """text에 이름(4자 이상만)이 낱말 경계에서 들어 있나. 대소문자를 가리지 않는다.
+
+    앞 경계는 영숫자 · 한글이 이어지면 막고, 뒤 경계는 영숫자만 막는다 — 뒤에 붙은 한글은 조사로 본다(`이름에서`)."""
     for n in names:
         if not isinstance(n, str) or len(n) < 4:
             continue
-        pat = r"(?<![A-Za-z0-9가-힣])" + re.escape(n) + r"(?![A-Za-z0-9가-힣])"
+        pat = r"(?<![A-Za-z0-9가-힣])" + re.escape(n) + r"(?![A-Za-z0-9])"
         if re.search(pat, text, re.IGNORECASE) is not None:
             return True
     return False
 
 
 def names_here(env, cwd):
-    """이 자리의 이름들: 홈 폴더의 끝 이름 · CLAUDE_PROJECT_DIR의 끝 이름(있을 때) · cwd의 끝 이름. 빈 것은 뺀다."""
+    """이 자리의 이름들: 홈 폴더의 끝 이름 · CLAUDE_PROJECT_DIR의 끝 이름(있을 때) · cwd의 끝 이름 ·
+    cwd가 든 저장소의 맨 위 폴더의 끝 이름(있을 때 — 셸 명령의 환경에는 CLAUDE_PROJECT_DIR가 없을 수 있다). 빈 것은 뺀다."""
     conduct = _conduct()
     out = []
     home = conduct.home_dir(env)
@@ -161,6 +164,9 @@ def names_here(env, cwd):
         out.append(os.path.basename(proj.rstrip("/\\")))
     if cwd:
         out.append(os.path.basename(str(cwd).rstrip("/\\")))
+        top = conduct.git_top(cwd)
+        if top is not None:
+            out.append(top.name)
     return [n for n in out if n]
 
 
@@ -243,6 +249,8 @@ def append_lines(home, lines):
     for d in (top, mid):
         if _is_link(d):
             return ("심볼릭 링크", None)
+        if os.path.lexists(d) and not os.path.isdir(d):
+            return ("폴더 자리에 파일", None)
         try:
             _mkdir_private(d)
         except OSError as e:

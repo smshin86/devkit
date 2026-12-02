@@ -775,6 +775,19 @@ def test_readme_grow_section_body():
                   "- 2026-12-02 07:40:05Z | 조사 | 5 | 없음 | 탓 | 고른 도구가 없어 헤맸다"]
 
 
+def test_readme_grow_examples_in_fenced_block_not_list_items():
+    sec = _readme_section(README.read_text(encoding="utf-8").splitlines(), "## 자라는 목록")
+    fence = [i for i, x in enumerate(sec) if x.strip() == "```"]
+    assert len(fence) == 2
+    inside = sec[fence[0] + 1:fence[1]]
+    res = _results_module()
+    assert len([x for x in inside if res.parse_line(x.strip()) is not None]) == 2
+    outside = sec[:fence[0]] + sec[fence[1] + 1:]
+    assert not [x for x in outside if x.startswith("    ")]
+    assert "아직 재지 않았다" in "\n".join(sec)
+    assert "그 프로젝트에서는 한 번이다" not in "\n".join(sec)
+
+
 def test_readme_grow_section_names_no_real_address():
     body = "\n".join(_readme_section(README.read_text(encoding="utf-8").splitlines(), "## 자라는 목록"))
     assert "github.com" not in body and "@" not in body
