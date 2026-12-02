@@ -820,3 +820,25 @@ def test_readme_unchanged_lines():
     assert lines[3] == README_LINE4
     assert lines.count("- devkit은 Claude Code의 거부 규칙·샌드박스를 건드리지 않는다. 쓰고 싶으면 그 도구의 설명서를 따른다.") == 1
     assert "막아 준다" not in "\n".join(lines)
+
+
+# ---------- 0.10.4 046 ③ ----------
+
+README_RESULT_LINE = ("도구를 둘 이상 쓴 차례에는(파일을 고치지 않았어도) 남긴 결과 한 줄(`devkit:result`)을 적은 흔적이 없으면 "
+                      "\"결과물이 남는 일이었으면 줄을 적고 한마디를 물으라\"고 한 번 귀띔한다(파일을 고친 차례면 점검 귀띔과 한 번에). "
+                      "결과물이 남는 일인지는 AI가 가른다 — 명령을 대신 돌린 차례에도 귀띔이 보일 수 있다. "
+                      "`devkit:doctor`의 차례, 한마디를 덧붙인 차례, 계획 모드, 백그라운드로 일을 건 차례와 그 알림 뒤의 차례에는 하지 않는다.")
+README_SWITCH_LINE = ("점검 귀띔은 지금 끄는 스위치가 없다 — `.devkit-guard-off`로도 안 꺼진다. "
+                      "결과 줄 귀띔만 환경 변수 `DEVKIT_RESULT_NUDGE=off`로 끈다(Claude Code 설정 파일의 `env`에 적으면 훅에 닿는다).")
+README_MERGED_LINE = ("AI가 끝 보고에 `끝내기 전 점검:` 줄을 이미 적었으면 귀띔하지 않는다. 두 번째로 끝내려 할 때는 그대로 보낸다. "
+                      "`.devkit/` 안만 고친 일과 프로젝트 폴더 밖을 고친 일에는 귀띔하지 않는다.")
+
+
+def test_readme_finish_section_says_result_nudge():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    start = lines.index("## 끝내기 전 점검")
+    sec = lines[start:lines.index("## 지우기")]
+    assert sec.count(README_RESULT_LINE) == 1 and sec.count(README_SWITCH_LINE) == 1 and sec.count(README_MERGED_LINE) == 1
+    assert sec.index(README_MERGED_LINE) < sec.index(README_RESULT_LINE) < sec.index(README_SWITCH_LINE)
+    assert sum("끄는 스위치가 없다" in x for x in sec) == 1
+    assert len(sec) == 10

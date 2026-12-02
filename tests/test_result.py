@@ -176,3 +176,16 @@ def test_result_says_where_the_line_went():
     hits = [l for l in L if l.startswith("2. 끝 보고를 쓴다.")]
     assert len(hits) == 1
     assert "홈의 `~/.devkit-grow/results/results.md`다" in hits[0] and "프로젝트 안 파일이라고 말하지 않는다" in hits[0]
+
+
+RESULT_NUDGE = ("- 끝내기 전 점검이 이 줄을 귀띔해 돌려보내면 「언제」로 가른다 — 적을 일이면 끝 보고를 처음부터 다시 쓰지 않고 "
+                "적은 줄과 묻는 한 줄만 보이고, 적을 일이 아니면 줄을 적지 않는다. "
+                "어느 쪽이든 앞 끝 보고에 `끝내기 전 점검:` 줄이 있었으면 그 줄을 한 줄로 다시 적는다(물음은 그 뒤에).")
+
+
+def test_result_says_how_to_take_the_finish_nudge():
+    L = text().splitlines()
+    assert L.count(RESULT_NUDGE) == 1
+    i = L.index(RESULT_NUDGE)
+    assert L[i - 1].startswith("- 묻는 한 줄은 사용자의 답을 기다리는 중이 아니다")
+    assert len(L) <= 60
