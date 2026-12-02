@@ -474,13 +474,16 @@ def measure(kit, cfg, project, home, today, env=None):
     data = load_tools(kit / "tools.json")
     tools = data["tools"] if data is not None and not check_shape(data) else []
     dead = []
+    ids = _table_ids(md)
     for t in tools:
         if t["use"] is False:
-            continue  # 내려 둔 도구는 표에 없어도 죽은 줄이 아니다
-        if re.search(r"(?<![A-Za-z0-9-])%s(?![A-Za-z0-9-])" % re.escape(t["id"]), md) is None:
+            if t["id"] in ids:
+                dead.append("내려 둔 도구가 표에 있음: %s" % t["id"])
+            continue
+        if t["id"] not in ids:
             dead.append("표에 없는 도구: %s" % t["id"])
     have = set(t["id"] for t in tools)
-    for tid in _table_ids(md):
+    for tid in ids:
         if tid not in have:
             dead.append("목록에 없는 표 id: %s" % tid)
     for t in tools:

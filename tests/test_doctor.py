@@ -75,6 +75,11 @@ def sample_on(kit):
         if t["id"] == "superpowers":
             t["use"] = True
     tp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    md = Path(kit) / "conduct.md"
+    lines = md.read_text(encoding="utf-8").split("\n")
+    i = next(i for i, l in enumerate(lines) if l.startswith("| 5 |"))
+    lines.insert(i + 1, "| 6 | 시험 사본 견본 | superpowers | Skill | `superpowers` | 한 장 |")   # 쓰는 도구는 표의 도구 칸에 있다(6.4)
+    md.write_text("\n".join(lines), encoding="utf-8")
 
 
 def fake_repo(tmp_path, sample=True):
@@ -921,3 +926,38 @@ def test_skill_new_tool_key_place():
     t = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8")
     assert "스크립트가 찍은 자리에 적는 열쇠" in t and "이 프로젝트 `.claude/settings.local.json`에 적는 열쇠" not in t
     assert "extraKnownMarketplaces" in t
+
+
+# ---------- 0.10.1 T14 ----------
+
+def test_dead_set_aside_in_table(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    k = kit_copy(tmp_path)
+    tp = k / "tools.json"; data = json.loads(tp.read_text(encoding="utf-8"))
+    for t in data["tools"]:
+        if t["id"] == "superpowers":
+            t["use"] = False
+    tp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    m = doctor.measure(k, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])
+    assert "내려 둔 도구가 표에 있음: superpowers" in m["dead"]
+
+
+def test_dead_used_only_in_text(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    k = tmp_path / "k2"
+    shutil.copytree(str(KIT), str(k), ignore=shutil.ignore_patterns("__pycache__"))
+    tp = k / "tools.json"; data = json.loads(tp.read_text(encoding="utf-8"))
+    for t in data["tools"]:
+        if t["id"] == "superpowers":
+            t["use"] = True
+    tp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    m = doctor.measure(k, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])
+    assert "표에 없는 도구: superpowers" in m["dead"]                 # 표 밖 글 22줄에만 이름이 있다
+
+
+def test_dead_real_table_zero_and_sample_fits(doctor, tmp_path):
+    w = fake_world(tmp_path)
+    assert doctor.measure(KIT, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])["dead"] == []
+    k = kit_copy(tmp_path)
+    m = doctor.measure(k, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])
+    assert m["dead"] == [] and m["table_lines"] <= doctor.LIMIT_LINES and m["table_chars"] <= doctor.LIMIT_CHARS
