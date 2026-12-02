@@ -666,7 +666,7 @@ COMMIT_MSG = "도구 목록 — 확인한 판 적기(doctor)"
 MSG_NO_REPO = "devkit 저장소를 찾지 못했습니다 — `--repo DIR`로 알려 주세요"
 USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fetch] | pull [--approved <커밋>] | record [--today D] | "
          "read-diff <id> | accept-read <id> --commit <커밋> [--today D] | self [--after --scope S [--project DIR]] "
-         "note add|remove|show [--project DIR] (pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
+         "| note add|remove|show [--project DIR] (pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
 
 
 def _find_repo(cfg, here, arg, fallback, env=None):
@@ -1536,6 +1536,80 @@ def note_remove(project, past=None):
     return (0, "뺐습니다")
 
 
+MSG_WIDE_NOGIT = "git 저장소가 아닌 폴더"
+MSG_WIDE_CHILD = "바로 아래에 다른 git 저장소가 있는 폴더"
+
+
+def _note_wide(project, git):
+    """넓게 읽히는 폴더면 그 까닭 글, 아니면 None. 바로 아래 한 칸만 본다(더 깊이 훑지 않는다). OSError는 None."""
+    try:
+        if not Path(project).is_dir():
+            return None
+        if not git:
+            return MSG_WIDE_NOGIT
+        c = _conduct()
+        for name in os.listdir(str(project)):
+            if name != ".git" and c.has_git(os.path.join(str(project), name)):
+                return MSG_WIDE_CHILD
+    except OSError:
+        return None
+    return None
+
+
+def note_state(project, home=None, env=None):
+    """두 줄의 지금 상태를 값(dict)으로. 읽기만 한다 — 아무것도 쓰지 않는다.
+
+    열쇠: state none·empty·ok·old·touched·blocked·above · why 첫 거절 글 또는 None · shown 넣을(넣은) 자리 글 ·
+    git 저장소 안인가 · exclude (제외 목록 자리 글 또는 None, 넣을 줄) 또는 None · wide 넓게 읽히는 까닭 글 또는 None ·
+    leak 파일이 있는데 git이 제외하지 않는가 · above_at state가 above일 때 윗폴더 파일 자리 글, 아니면 None."""
+    project = Path(project)
+    if home is None:
+        home = _note_home()
+    f = _note_facts(project, home, env)
+    path = project / NOTE_FILE
+    st = {"state": "none", "why": None, "shown": _shown(path, home), "git": f["git"], "exclude": None,
+          "wide": _note_wide(project, f["git"]), "leak": False, "above_at": None}
+    if f["git"]:
+        st["exclude"] = (_shown(f["exclude"], home) if f["exclude"] else None, f["line"])
+    is_file = os.path.isfile(str(path)) and not os.path.islink(str(path))
+    if is_file and f["git"] and _git(project, "check-ignore", "-q", NOTE_FILE, env_extra=env)[0] != 0:
+        st["leak"] = True
+    if f["why"]:
+        st.update(state="blocked", why=f["why"])
+        return st
+    data, why = _note_read(path)
+    if why:
+        st.update(state="blocked", why=why)
+        return st
+    kind = "none"
+    if data is not None:
+        text = data.decode("utf-8", "surrogateescape")
+        found = find_note(text)
+        if found == "broken":
+            st.update(state="touched", why="%s의 표시(%s · %s)가 짝이 안 맞아 건드리지 않습니다" % (NOTE_FILE, NOTE_BEGIN, NOTE_END))
+            return st
+        if found is None:
+            kind = "empty"
+        else:
+            sha = _note_sha_of(_note_pieces(text), found)
+            if sha == note_body_sha(list(NOTE_LINES)):
+                kind = "ok"
+            elif sha in PAST_BODIES_SHA256:
+                kind = "old"
+            else:
+                st.update(state="touched", why="넣어 둔 덩이에 손댄 흔적이 있어 건드리지 않습니다")
+                return st
+    if f["exclude"] is not None and os.path.islink(str(f["exclude"])):
+        st.update(state="blocked", why=MSG_EXCLUDE_LINK)
+        return st
+    st["state"] = kind
+    if kind in ("none", "empty", "old"):
+        a = _note_above(project, f["top"])
+        if a is not None:
+            st.update(state="above", above_at=_shown(a, home) or "자리를 보일 수 없음")
+    return st
+
+
 def note_show(project):
     """넣을 것 · 자리 · 지금 상태를 글로. 아무것도 쓰지 않는다."""
     project = Path(project)
@@ -1567,12 +1641,23 @@ def note_show(project):
             else:
                 state = "손댐"
     reason = _note_facts(project, _note_home())["why"]
+    st = note_state(project, _note_home())
+    if reason is None and st["state"] == "blocked":
+        reason = st["why"]
+    if st["state"] == "above":
+        state = "윗폴더에 있음(%s)" % st["above_at"]
     out = ["넣을 두 줄:"] + ["  " + l for l in NOTE_LINES]
     out.append("넣으면: " + NOTE_WARN)
     out.append("넣을 자리: " + (shown or NOTE_FILE))
+    if st["exclude"]:
+        out.append("제외 목록: %s에 %s 한 줄(빼기 때도 남김)" % (st["exclude"][0] or "자리를 보일 수 없음", st["exclude"][1]))
     out.append("지금: " + state)
     if reason:
         out.append("넣지 않는 까닭: " + reason)
+    if st["wide"]:
+        out.append("알림: %s입니다 — 이 폴더 아래의 다른 프로젝트에서 연 대화에도 읽힙니다" % st["wide"])
+    if st["leak"]:
+        out.append("알림: 이 파일을 git이 제외하지 않습니다 — 저장소에 올라갈 수 있습니다")
     out.append("그래도 superpowers가 끼어들면 이 프로젝트에서만 끄는 명령(알려 드리기만 합니다): " + DISABLE_HINT)
     return "\n".join(out)
 

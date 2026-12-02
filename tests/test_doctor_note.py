@@ -644,3 +644,84 @@ def test_undo_keeps_others_edit(doctor, tmp_path, env, monkeypatch):
     assert doctor.note_add(p)[0] == 1
     lines = exclude_bytes(p).split(b"\n")
     assert b"/CLAUDE.local.md" in lines and b"/other" in lines   # 건드리지 않음
+
+
+# ---------- 0.10.1 T8 ----------
+
+def test_note_state_values(doctor, tmp_path, env, monkeypatch):
+    home = tmp_path / "home"
+    plain = tmp_path / "plain"; plain.mkdir()
+    st = doctor.note_state(plain)
+    assert (st["state"], st["git"], st["exclude"], st["wide"], st["why"]) == ("none", False, None, "git 저장소가 아닌 폴더", None)
+    p = mkgit(tmp_path, env)
+    st = doctor.note_state(p)
+    assert st["state"] == "none" and st["wide"] is None and st["exclude"][1] == "/CLAUDE.local.md"
+    assert st["exclude"][0].endswith(".git/info/exclude") and st["shown"].endswith("proj/CLAUDE.local.md")
+    mkgit(p, env, "child")
+    assert doctor.note_state(p)["wide"] == "바로 아래에 다른 git 저장소가 있는 폴더"
+    assert doctor.note_add(p)[0] == 0
+    st = doctor.note_state(p)
+    assert st["state"] == "ok" and st["leak"] is False
+    sub = p / "a"; sub.mkdir()
+    st = doctor.note_state(sub)
+    assert st["state"] == "above" and st["above_at"].endswith("proj/CLAUDE.local.md")
+    assert doctor.note_state(home)["state"] == "blocked" and doctor.note_state(home)["why"] == doctor.MSG_HOME
+    q = mkgit(tmp_path, env, "q"); (q / "AGENTS.md").write_text("a", encoding="utf-8")
+    assert (doctor.note_state(q)["state"], doctor.note_state(q)["why"]) == ("blocked", doctor.MSG_AGENTS)
+    r = mkgit(tmp_path, env, "r"); (r / "CLAUDE.local.md").mkdir()
+    assert doctor.note_state(r)["state"] == "blocked"
+    s = mkgit(tmp_path, env, "s"); (s / "CLAUDE.local.md").write_bytes(b"mine\n")
+    assert doctor.note_state(s)["state"] == "empty"
+    (s / "CLAUDE.local.md").write_bytes(old_block(doctor))
+    monkeypatch.setattr(doctor, "PAST_BODIES_SHA256", (old_sha(doctor),) + tuple(doctor.PAST_BODIES_SHA256))
+    assert doctor.note_state(s)["state"] == "old"
+    (s / "CLAUDE.local.md").write_bytes(block(doctor).replace(doctor.NOTE_LINES[0].encode("utf-8"), b"x"))
+    assert doctor.note_state(s)["state"] == "touched"
+
+
+def test_note_state_leak(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    (p / ".gitignore").write_text("!CLAUDE.local.md\n", encoding="utf-8")
+    (p / "CLAUDE.local.md").write_bytes(block(doctor))
+    st = doctor.note_state(p)
+    assert st["state"] == "ok" and st["leak"] is True
+
+
+def test_note_state_writes_nothing(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    sub = p / "a"; sub.mkdir()
+    before, ex = snap(p), exclude_bytes(p)
+    for d in (p, sub, tmp_path / "home"):
+        doctor.note_state(d); doctor.note_show(d)
+    assert snap(p) == before and exclude_bytes(p) == ex
+
+
+def test_note_show_new_lines(doctor, tmp_path, env):
+    plain = tmp_path / "plain"; plain.mkdir()
+    lines = doctor.note_show(plain).splitlines()
+    assert "알림: git 저장소가 아닌 폴더입니다 — 이 폴더 아래의 다른 프로젝트에서 연 대화에도 읽힙니다" in lines
+    assert not any(l.startswith("제외 목록:") for l in lines)
+    p = mkgit(tmp_path, env)
+    sub = p / "a"; sub.mkdir()
+    lines = doctor.note_show(sub).splitlines()
+    i = next(i for i, l in enumerate(lines) if l.startswith("넣을 자리: "))
+    assert lines[i + 1].startswith("제외 목록: ") and lines[i + 1].endswith(".git/info/exclude에 /a/CLAUDE.local.md 한 줄(빼기 때도 남김)")
+    assert doctor.note_add(p)[0] == 0
+    lines = doctor.note_show(sub).splitlines()
+    assert "지금: 윗폴더에 있음(%s)" % Path(os.path.realpath(str(p)), "CLAUDE.local.md") in lines
+    (p / ".gitignore").write_text("!CLAUDE.local.md\n", encoding="utf-8")
+    assert "알림: 이 파일을 git이 제외하지 않습니다 — 저장소에 올라갈 수 있습니다" in doctor.note_show(p).splitlines()
+
+
+def test_note_show_symlink_exclude_why(doctor, tmp_path, env):
+    p = mkgit(tmp_path, env)
+    info = p / ".git" / "info"; info.mkdir(exist_ok=True)
+    if (info / "exclude").exists():
+        (info / "exclude").unlink()
+    real = tmp_path / "ex-real"; real.write_bytes(b"")
+    (info / "exclude").symlink_to(real)
+    assert "넣지 않는 까닭: 이 PC의 제외 목록이 심볼릭 링크라 넣지 않습니다" in doctor.note_show(p).splitlines()
+
+
+def test_usage_note_separated(doctor):
+    assert "[--project DIR]] | note add|remove|show [--project DIR]" in doctor.USAGE
