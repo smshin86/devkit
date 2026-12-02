@@ -599,6 +599,22 @@ def test_standalone_seal_unseal_stop_9_when_nothing_to_seal(roots, sub):
     assert [p.name for p in S.iterdir()] == ["out"] and not list((S / "out").iterdir())
 
 
+@pytest.mark.parametrize("sub", ["seal", "unseal"])
+def test_standalone_seal_unseal_stop_9_when_only_symlinks(roots, sub):
+    home, S, X = roots
+    S.mkdir(parents=True)
+    target = home / "elsewhere"                                         # 링크만 있는 뿌리는 봉하는 폴더가 없는 것이다(링크를 따라가 뿌리 밖을 봉하지 않는다)
+    target.mkdir()
+    target.chmod(0o755)
+    (S / "sealed").symlink_to(target)
+    (S / "try-a").symlink_to(target)
+    rc, out = sh([sub], home, env_of(S, X))
+    assert rc == 9, out
+    assert "무대 뿌리(%s)에 봉하는 폴더가 하나도 없음 — %s 안 함" % (S, sub) in out, out
+    assert sorted(p.name for p in S.iterdir()) == ["sealed", "try-a"]
+    assert oct(target.stat().st_mode & 0o777) == "0o755"
+
+
 def test_standalone_seal_unseal_ok_with_only_a_try_dir(roots):
     home, S, X = roots
     (S / "try-impl").mkdir(parents=True)                                # 목록의 폴더는 없고 try-* 하나만 있어도 봉하는 폴더가 있는 것이다
