@@ -283,7 +283,7 @@ def test_manifests():
     def m(p):
         return json.loads((KIT / p).read_text(encoding="utf-8"))
     mk, cp = m(".claude-plugin/marketplace.json"), m(".claude-plugin/plugin.json")
-    assert mk["plugins"][0]["version"] == cp["version"] == "0.10.0"
+    assert mk["plugins"][0]["version"] == cp["version"] == "0.10.1"
     assert mk["description"] == mk["plugins"][0]["description"] == cp["description"] == DESC
     assert mk["owner"] == {"name": "devkit"}
     assert set(cp) == {"name", "description", "version"}
@@ -297,7 +297,7 @@ def test_kit_files_exact():
 
 README = KIT / "README.md"
 GLOSSARY = Path(__file__).resolve().parents[1] / "GLOSSARY.md"
-README_LINE4 = ("작은 부탁에는 한 장만 읽힌다. 한 장이 큰 일이라고 가르면 시작 안내(`start`)를 더 읽는다. 이번 판이 프로젝트 안에 만드는 것은 `.devkit/` 폴더 하나와, 승인했을 때만 프로젝트 맨 위 `CLAUDE.local.md`의 두 줄이다 — "
+README_LINE4 = ("작은 부탁에는 한 장만 읽힌다. 한 장이 큰 일이라고 가르면 시작 안내(`start`)를 더 읽는다. 이번 판이 프로젝트 안에 만드는 것은 `.devkit/` 폴더 하나와, 승인했을 때만 프로젝트 폴더의 `CLAUDE.local.md`의 두 줄이다 — "
                 "`.devkit/` 안에 길 안내 한 장(`.devkit/guide.md`)을 쓰고, 분석해 달라고 하면 화면 표 한 장(`.devkit/screens.md`)도 쓴다. git 프로젝트면 이 PC의 제외 목록에 한 줄씩 더해진다.")
 
 
@@ -709,3 +709,16 @@ def test_plain_folder_texts_unchanged(tmp_path):
 def test_docstring_whole_repo_line():
     assert "python3 <devkit>/kit/install.py --whole-repo" in install.__doc__
     assert "더 큰 저장소의 하위 폴더에서, 저장소 전체에 켜는 줄 알고 깔 때" in install.__doc__
+
+
+# ---------- 0.10.1 T16 ----------
+
+def test_readme_0101_lines():
+    t = README.read_text(encoding="utf-8")
+    for s in ("하위 폴더에서는 같은 까닭으로 멈춘다 — `--whole-repo`로 깔았으면 `--codex-note`에도 같이 붙인다",
+              "하위 폴더에서 깔았으면 같은 폴더에서 지운다",
+              "더 큰 저장소의 하위 폴더에서는 멈추고 두 길을 알린다",
+              "`--whole-repo`",
+              "프로젝트 폴더의 `CLAUDE.local.md`(나만 읽는 파일)"):
+        assert s in t, s
+    assert "프로젝트 맨 위 `CLAUDE.local.md`" not in t

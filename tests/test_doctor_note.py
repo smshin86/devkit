@@ -469,7 +469,7 @@ def test_readme_doctor_two_unasked_and_scope_line():
     nxt = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("## "))
     body = "\n".join(lines[start:nxt])
     assert "묻지 않고 하는 것은 둘이다" in body
-    assert "프로젝트가 더 큰 저장소의 하위 폴더이거나 홈 폴더이면 넣지 않는다." in body
+    assert "홈 폴더(나 그 윗폴더)이면 넣지 않는다." in body
 
 
 # ---------- 명령줄 ----------
