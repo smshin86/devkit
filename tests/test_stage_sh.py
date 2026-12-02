@@ -7,6 +7,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -399,6 +400,25 @@ def test_conftest_real_root_ignores_home(monkeypatch):
     spec.loader.exec_module(cf)
     assert cf.REAL_ROOT == os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "zzz-devkit-stage")
     assert not cf.REAL_ROOT.startswith("/home/devkit-test/")
+
+
+@pytest.mark.parametrize("how", ["keyerror", "no_pwd"])
+def test_conftest_stops_clearly_when_account_home_unreadable(monkeypatch, how):
+    monkeypatch.setenv("HOME", "/home/devkit-test")
+    if how == "keyerror":                                               # passwd에 없는 uid(컨테이너의 -u 따위)
+        def gone(uid):
+            raise KeyError("getpwuid(): uid not found: %d" % uid)
+        monkeypatch.setattr(pwd, "getpwuid", gone)
+    else:                                                               # pwd 모듈이 없는 플랫폼
+        monkeypatch.setitem(sys.modules, "pwd", None)
+    spec = importlib.util.spec_from_file_location("conftest_copy_nopw_" + how, str(ROOT / "tests" / "conftest.py"))
+    cf = importlib.util.module_from_spec(spec)
+    with pytest.raises(SystemExit) as ei:
+        spec.loader.exec_module(cf)
+    msg = ei.value.code
+    assert isinstance(msg, str) and msg.startswith("시험 멈춤: 지킴 장치가 계정의 홈을 passwd에서 못 읽음("), msg
+    assert "HOME으로 물러서지 않는다" in msg and "/home/devkit-test" not in msg
+    assert not hasattr(cf, "REAL_ROOT")                                 # HOME으로 물러서 지킬 자리를 만들지 않았다
 
 
 def test_locked_static():
