@@ -1349,12 +1349,12 @@ def _show(p, home):
 RE_PLAIN_PATH = re.compile(r"[\w@%+=:,./-]+")
 
 
-def _project_arg(project, home):
-    """절의 명령 줄에서 `--project` 뒤에 싣는 프로젝트 길 하나. 제어 글자(U+0000–U+001F · U+007F)가 있으면 `<이 프로젝트 폴더>` ·
+def _path_arg(path, home, placeholder):
+    """절의 명령 줄에 싣는 길 하나. 제어 글자(U+0000–U+001F · U+007F · U+0085 · U+2028 · U+2029)가 있으면 `placeholder` ·
     빈칸이나 셸이 달리 읽는 글자가 없으면 그대로 · 그 밖은 작은따옴표로 싼다(머리의 `~/`는 따옴표 밖)."""
-    shown = _show(project, home)
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in shown):
-        return "<이 프로젝트 폴더>"
+    shown = _show(path, home)
+    if any(ord(ch) < 0x20 or ord(ch) in (0x7f, 0x85, 0x2028, 0x2029) for ch in shown):
+        return placeholder
     if shown == "~":
         return shown
     head = ""
@@ -1363,6 +1363,11 @@ def _project_arg(project, home):
     if shown == "" or RE_PLAIN_PATH.fullmatch(shown) is not None:
         return head + shown
     return head + "'" + shown.replace("'", "'\\''") + "'"
+
+
+def _project_arg(project, home):
+    """절의 명령 줄에서 `--project` 뒤에 싣는 프로젝트 길 하나."""
+    return _path_arg(project, home, "<이 프로젝트 폴더>")
 
 
 def _emit(cmd, rc, status, lines=()):
@@ -2088,6 +2093,9 @@ def _check_cmd(opts, home, env, cwd):
     def refuse(why):
         return _emit("check", 1, "거절 — " + MSG_NOT_MADE, ["- " + why])
 
+    place = _draft_place_why(src, home, env)
+    if place is not None:
+        return refuse(place)
     if os.path.islink(src):
         return refuse("초안이 심볼릭 링크다")
     if not os.path.isdir(src):
@@ -2105,35 +2113,121 @@ def _check_cmd(opts, home, env, cwd):
            "- 파일: %d(한도 %d · .md만)" % (len(files), MAX_MAKE_FILES),
            "- 지문: " + sha,
            "- make에 넘길 인자: grown.py make --from %s --name %s --sha %s --where project|shelf --project <프로젝트 폴더>"
-           % (_show(src, home), name, sha)]
+           % (_path_arg(src, home, "<초안 폴더>"), name, sha)]
     return _emit("check", 0, "됨", out)
 
 
 MADE_DESC = "이 PC에서 만든 스킬"
 
 
+def _draft_place_why(src, home, env):
+    """초안 길의 realpath가 `~/.devkit-grow` 아래거나 Claude 설정 폴더 아래면 그 까닭 글, 아니면 None. `check`와 `make`가 같이 쓴다."""
+    real = os.path.realpath(src)
+    spots = [(os.path.realpath(os.path.join(str(home), GROW)), "초안이 %s 안에 있다" % SHOWN)]
+    cfg = _conduct().config_dir(env)
+    if cfg is not None:
+        spots.append((os.path.realpath(str(cfg)), "초안이 Claude 설정 폴더 안에 있다"))
+    for root, why in spots:
+        stem = root if root.endswith(os.sep) else root + os.sep
+        if real == root or real.startswith(stem):
+            return why
+    return None
+
+
 def _make_form_ok(opts, pos):
     return not pos and all(k in opts for k in ("--from", "--name", "--sha", "--where", "--project")) and opts["--where"] in ("project", "shelf")
 
 
-def _remove_draft(src, files):
-    """초안을 지운다 — 읽은 파일만 하나씩, 빈 폴더만 아래에서부터. 다 지웠으면 True, 다른 것이 남았으면 False."""
-    for rel, _d, _x in files:
-        p = os.path.join(src, *rel.split("/"))
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _prune_empty(dfd):
+    """열린 폴더(fd) 아래의 빈 폴더를 아래에서부터 지우고, 이 폴더가 비었는지 돌려준다. 마디마다 `O_NOFOLLOW`로 열고 `dir_fd`로만 지운다."""
+    import stat
+    empty = True
+    for entry in os.listdir(dfd):
         try:
-            if os.path.isfile(p) and not os.path.islink(p):
-                os.unlink(p)
+            mode = os.stat(entry, dir_fd=dfd, follow_symlinks=False).st_mode
         except OSError:
-            pass
-    for top, _dirs, _names in os.walk(src, topdown=False, followlinks=False):
+            empty = False
+            continue
+        if not stat.S_ISDIR(mode):
+            empty = False
+            continue
         try:
-            os.rmdir(top)
+            sub = os.open(entry, _DIR_FLAGS, dir_fd=dfd)
         except OSError:
-            pass
-    return not os.path.lexists(src)
+            empty = False
+            continue
+        try:
+            sub_empty = _prune_empty(sub)
+        finally:
+            os.close(sub)
+        if sub_empty:
+            try:
+                os.rmdir(entry, dir_fd=dfd)
+                continue
+            except OSError:
+                pass
+        empty = False
+    return empty
+
+
+def _unlink_read(root_fd, rel):
+    """뿌리 fd 아래 `rel`(읽은 파일)을 마디마다 `O_NOFOLLOW`로 열어 내려가 일반 파일일 때만 지운다."""
+    import stat
+    parts = rel.split("/")
+    fd = os.dup(root_fd)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        if stat.S_ISREG(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode):
+            os.unlink(parts[-1], dir_fd=fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _remove_draft(src, files, root_id):
+    """초안을 지운다 — 읽은 파일만 하나씩, 빈 폴더만 아래에서부터. 길 글자로 다시 따라가지 않고 열어 둔 fd 바탕으로만 지운다.
+    → "done"(폴더까지 지웠다) · "left"(다른 것이 남았다) · "changed"(폴더를 열지 못했거나 읽은 폴더가 아니다 — 아무것도 지우지 않았다)."""
+    import stat
+    try:
+        root_fd = os.open(src, _DIR_FLAGS)
+    except OSError:
+        return "changed"
+    try:
+        st = os.fstat(root_fd)
+        if (st.st_dev, st.st_ino) != root_id:
+            return "changed"
+        for rel, _d, _x in files:
+            _unlink_read(root_fd, rel)
+        if not _prune_empty(root_fd):
+            return "left"
+    finally:
+        os.close(root_fd)
+    parent = os.path.dirname(src)
+    try:
+        pfd = os.open(parent, _DIR_FLAGS)
+    except OSError:
+        return "left"
+    try:
+        base = os.path.basename(src)
+        now = os.stat(base, dir_fd=pfd, follow_symlinks=False)
+        if (now.st_dev, now.st_ino) == root_id and stat.S_ISDIR(now.st_mode):
+            os.rmdir(base, dir_fd=pfd)
+    except OSError:
+        pass
+    finally:
+        os.close(pfd)
+    return "done" if not os.path.lexists(src) else "left"
 
 
 def _make_cmd(opts, home, env, cwd, claude, now):
+    import stat
     name, where, sha = opts["--name"], opts["--where"], opts["--sha"]
     replace = "--replace" in opts
     when = now or _now()
@@ -2151,10 +2245,15 @@ def _make_cmd(opts, home, env, cwd, claude, now):
     stem = real_proj if real_proj.endswith(os.sep) else real_proj + os.sep
     if real_src == real_proj or real_src.startswith(stem):
         raise Refuse("초안이 프로젝트 폴더 안에 있다")
+    place = _draft_place_why(src, home, env)
+    if place is not None:
+        raise Refuse(place)
     if os.path.islink(src):
         raise Refuse("초안이 심볼릭 링크다")
     if not os.path.isdir(src):
         raise Refuse("초안 폴더가 없다")
+    root_st = os.lstat(src)
+    root_id = (root_st.st_dev, root_st.st_ino)               # 지울 때 같은 폴더인지 보는 값 — 읽기 직전에 적는다
     # 2. 꼴
     try:
         entries, files = disk_entries(src)
@@ -2180,6 +2279,14 @@ def _make_cmd(opts, home, env, cwd, claude, now):
     if where == "project":
         skills_dir = os.path.join(project, ".claude", "skills")
         c.dest = os.path.join(skills_dir, name)
+        for label, node in ((".claude", os.path.join(project, ".claude")), (".claude/skills", skills_dir),
+                            (".claude/skills/" + name, c.dest)):
+            try:
+                mode = os.lstat(node).st_mode
+            except OSError:
+                continue
+            if not stat.S_ISDIR(mode):
+                raise Refuse("%s가 폴더가 아니다(심볼릭 링크이거나 파일이다)" % label)
         if os.path.lexists(c.dest) and not replace:
             raise Refuse(".claude/skills/%s/이 이미 있다(--replace일 때만 바꾼다)" % name)
         rc, out = _make_project_apply(c)
@@ -2211,7 +2318,10 @@ def _make_cmd(opts, home, env, cwd, claude, now):
         shown = "- 만들었다: %s(선반의 made)" % name
         calls = "- 부르는 이름: /made:" + name
     lines = [shown, calls] + out
-    if not _remove_draft(src, files):
+    gone = _remove_draft(src, files, root_id)
+    if gone == "changed":
+        lines.append("- 초안 폴더가 바뀌어 지우지 않았다")
+    elif gone == "left":
         lines.append("- 초안 폴더에 다른 것이 남아 지우지 않았다")
     if where == "shelf":
         lines.append(MSG_RELOAD)
@@ -2219,44 +2329,51 @@ def _make_cmd(opts, home, env, cwd, claude, now):
 
 
 def _make_project_apply(c):
-    """`<프로젝트>/.claude/skills/<이름>/`에 쓴다(줄 · claude 없음). → (0, 덧붙일 줄) 또는 (종료 코드, None — 이미 찍었다)."""
+    """`<프로젝트>/.claude/skills/<이름>/`에 쓴다(줄 · claude 없음). 옛 폴더는 `.claude/.old-<이름>-<pid>`(skills 밖)에 옮겨 둔다.
+    → (0, 덧붙일 줄) 또는 (종료 코드, None — 이미 찍었다)."""
     import shutil
     skills_dir = os.path.dirname(c.dest)
-    backup = None
+    claude_dir = os.path.dirname(skills_dir)
+    backup = os.path.join(claude_dir, ".old-%s-%d" % (c.name, os.getpid()))
+    moved = wrote = False
     try:
         _chain_tracked(skills_dir, c.made)
         if os.path.lexists(c.dest):
-            backup = os.path.join(skills_dir, ".old-%s-%d" % (c.name, os.getpid()))
             if os.path.islink(backup):
                 os.unlink(backup)
             elif os.path.lexists(backup):
                 shutil.rmtree(backup)
             os.rename(c.dest, backup)
+            moved = True
+        wrote = True
         _write_private_tree(c.dest, c.files)
         ents, _f = disk_entries(c.dest)
         if fingerprint(ents) != c.sha:
             raise GrownError("쓴 글의 지문이 --sha와 다르다")
     except Exception as e:
         reason = str(e) if isinstance(e, GrownError) else "쓰지 못했다(%s)" % type(e).__name__
-        left = []
         try:
-            if os.path.islink(c.dest):
-                os.unlink(c.dest)
-            elif os.path.lexists(c.dest):
-                shutil.rmtree(c.dest)
-            if backup is not None:
+            if wrote:
+                if os.path.islink(c.dest):
+                    os.unlink(c.dest)
+                elif os.path.lexists(c.dest):
+                    shutil.rmtree(c.dest)
+            if moved:
                 os.rename(backup, c.dest)
         except OSError:
-            left.append("- 남은 것: .claude/skills/%s/ 폴더" % c.name)
-            if backup is not None and os.path.lexists(backup):
-                left.append("- 남은 것: 옛 폴더가 .claude/skills/%s에 있다" % os.path.basename(backup))
+            pass
         _prune(c.made)
+        left = []                                    # 그때 실제로 있는 것만 적는다
+        if wrote and os.path.lexists(c.dest) and (not moved or os.path.lexists(backup)):       # 옛 폴더를 되옮겼으면 dest는 옛 것이다
+            left.append("- 남은 것: .claude/skills/%s/ 폴더" % c.name)
+        if moved and os.path.lexists(backup):
+            left.append("- 남은 것: 옛 폴더가 .claude/%s에 있다" % os.path.basename(backup))
         return (_make_stop(reason, left, bool(left)), None)
     out = []
-    if backup is not None:
+    if moved:
         shutil.rmtree(backup, ignore_errors=True)
         if os.path.lexists(backup):
-            out.append("- 옛 폴더를 지우지 못했다: .claude/skills/%s" % os.path.basename(backup))
+            out.append("- 옛 폴더를 지우지 못했다: .claude/%s" % os.path.basename(backup))
     return (0, out)
 
 
@@ -2353,10 +2470,10 @@ def _make_shelf_apply(c):
             if rc != 0:
                 raise _PutFail(_claude_fail("plugin " + sub[1], rc))
             st["install"] = True
-            if st["backup"] is not None:
-                rc, _out = run_claude(["plugin", "update", key, "--scope", "local"], project, env, claude)
-                if rc != 0:
-                    raise _PutFail(_claude_fail("plugin update", rc))
+        if installed_before:                         # 판은 make가 올렸다 — 깔린 기록을 맞춘다(방금 install한 때는 새 판이라 부르지 않는다)
+            rc, _out = run_claude(["plugin", "update", key, "--scope", "local"], project, env, claude)
+            if rc != 0:
+                raise _PutFail(_claude_fail("plugin update", rc))
         # 8. 줄
         try:
             append_list(c.tools_path, [format_tool_line(c.cells)])
