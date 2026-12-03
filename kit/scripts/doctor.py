@@ -652,6 +652,15 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
         elif gs["lines"] >= 1:
             todo.append({"ask": True, "what": "자라는 목록의 비공개 사본 주소를 사용자에게 묻는다(이 PC의 남긴 결과 %d줄)" % gs["lines"],
                          "cmd": "doctor.py grow --copy <주소>"})
+    # 자란 도구 — 읽기만 한다. 어떤 예외도 이 칸 안에 가둔다.
+    try:
+        _conduct()
+        import grown
+        gr = grown.doctor_state(home, cfg, project, None, kit)
+    except Exception as e:
+        gr = {"error": type(e).__name__}
+    if "error" not in gr and gr["asks"] >= 1:
+        todo.append({"ask": True, "what": "자란 도구 절의 물을 것 %d개 — 절에 보인 줄을 하나씩 묻는다" % gr["asks"], "cmd": None})
     if items:
         todo.append({"ask": True, "what": "깔린 도구 올려 보기(%d개)" % len(items), "cmd": None, "items": items})
     # 잰 것
@@ -662,7 +671,7 @@ def diag_data(cfg, project, home, here, fetch=False, today=None, env=None):
         todo.append({"ask": True, "what": "잰 것이 한도(표 %d줄 · %d자 · 훅 %d ms)를 넘었거나 죽은 줄이 있음 — 고칠 안을 보이고 멈춘다" % (LIMIT_LINES, LIMIT_CHARS, LIMIT_HOOK_MS),
                      "cmd": None})
     fetched = bool(fetch) and git["git"] in ("ok", "fetch-failed")
-    return {"self": me, "git": git, "tools": tools, "measure": m, "todo": todo, "fetched": fetched, "grow": gs}
+    return {"self": me, "git": git, "tools": tools, "measure": m, "todo": todo, "fetched": fetched, "grow": gs, "grown": gr}
 
 
 def _short(s):
@@ -734,6 +743,22 @@ def diag_text(data):
         out.append("- 사본: %s" % ("없음" if gs["copy"] is None else "있음(%s)" % gs["copy"]))
         if gs["copy"] is None:
             out.append("- 알림: 사본 주소가 없습니다 — 이 PC의 남긴 결과는 이 PC에만 있습니다")
+    out.append("")
+    out.append("## 자란 도구")
+    gr = data["grown"]
+    if "error" in gr:
+        out.append("- 읽지 못함(%s)" % gr["error"])
+    else:
+        body = []
+        for t in gr["tools"]:
+            body.append("- %s(%s): %s%s%s" % (t["name"], t["sort"], t["state"], " · 확인한 지 %d일 넘음" % STALE_DAYS if t["stale"] else "",
+                                             "" if t["cmd"] is None else " → " + t["cmd"]))
+        body += ["- 줄 없이 켜져 있음: %s → %s" % (u["name"], u["cmd"]) for u in gr["unlisted"]]
+        body += ["- 켜져 있는데 깔린 기록이 없음: %s → %s" % (u["name"], u["cmd"]) for u in gr["norecord"]]
+        if gr["bad"]:
+            body.append("- 꼴이 깨진 줄: " + ", ".join(gr["bad"]))
+        body += ["- 다시 볼 때: %s" % x for x in gr["signals"]]
+        out += body if body else ["- 없음"]
     out.append("")
     out.append("## 할 일")
     if not data["todo"]:
@@ -1112,10 +1137,31 @@ def _read_tool(data, tool_id):
     return None
 
 
+MARKET_LIST = ".claude-plugin/marketplace.json"
+
+
+def _pack_root(loc, commit, plugin_name, env):
+    """그 커밋의 마켓 목록 파일에서 plugin_name 항목의 `./<폴더>`를 읽어 <폴더>를 돌려준다. 읽지 못하거나 상대 길이 아니거나 저장소 뿌리면 None."""
+    rc, raw = _git(loc, "show", commit + ":" + MARKET_LIST, env_extra=env)
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(raw)
+        item = next(x for x in data["plugins"] if isinstance(x, dict) and x.get("name") == plugin_name)
+        source = item["source"]
+    except (ValueError, KeyError, TypeError, StopIteration):
+        return None
+    if not isinstance(source, str) or not source.startswith("./") or ".." in source.split("/"):
+        return None
+    root = source[2:].strip("/")
+    return root if root != "" else None
+
+
 def _read_numbers(cfg, tool, rec, env):
-    """(바뀐 파일 수, 절차 파일의 바뀐 줄 수, hooks/ 아래 바뀜) — 각각 숫자·글 또는 None(셀 수 없음)."""
+    """(바뀐 파일 수, 절차 파일의 바뀐 줄 수, hooks/ 아래 바뀜, 덧붙일 글) — 앞 셋은 숫자·글 또는 None(셀 수 없음).
+    마켓 목록 파일에서 이 꾸러미의 폴더를 읽으면 그 폴더 아래만 센다(저장소 하나에 꾸러미가 여럿일 때 남의 꾸러미 몫을 세지 않는다)."""
     c = _conduct()
-    none3 = (None, None, None)
+    none3 = (None, None, None, None)
     new = rec.get("gitCommitSha")
     old = tool["checked_commit"]
     if not isinstance(new, str) or RE_HEX40.fullmatch(new) is None or RE_COMMIT.fullmatch(old) is None:
@@ -1137,6 +1183,14 @@ def _read_numbers(cfg, tool, rec, env):
         parts = e.split("\t", 2)
         if len(parts) == 3:
             entries.append(parts)
+    # 그 꾸러미의 폴더를 마켓 목록 파일에서 읽어 거기 아래만 센다(읽지 못하면 저장소 전체를 세고 그렇게 셌다고 적는다)
+    root = _pack_root(loc, new, tool["plugin"].split("@", 1)[0], env)
+    if root is None:
+        note = "- 저장소 전체를 셌다(마켓 목록 파일에서 이 꾸러미의 폴더를 읽지 못함)"
+    else:
+        listed = any(p == MARKET_LIST for _a, _d, p in entries)
+        entries = [x for x in entries if x[2] == root or x[2].startswith(root + "/")]
+        note = "- 마켓 목록 파일(%s) 바뀜: %s" % (MARKET_LIST, "있음" if listed else "없음")
     lines = 0
     for rel in tool["read"]:
         for a, d, p in entries:
@@ -1145,8 +1199,11 @@ def _read_numbers(cfg, tool, rec, env):
                     lines += int(a) + int(d)
                 else:
                     lines = None
-    hooks = any(p.startswith("hooks/") or "/hooks/" in p for _a, _d, p in entries)
-    return (len(entries), lines, "있음" if hooks else "없음")
+    if root is None:
+        hooks = any(p.startswith("hooks/") or "/hooks/" in p for _a, _d, p in entries)
+    else:
+        hooks = any(p.startswith(root + "/hooks/") for _a, _d, p in entries)
+    return (len(entries), lines, "있음" if hooks else "없음", note)
 
 
 def _read_state(cfg, project, home, tool):
@@ -1205,7 +1262,7 @@ def read_diff(cfg, project, home, repo, tool_id, env=None):
         return (0, "%s: 확인한 판과 같음 — 따라 읽을 것이 없습니다" % tool_id)
     if kind != "drift" or rec is None:
         return (1, "%s: 상태가 %s라 보일 것이 없습니다" % (tool_id, kind))
-    files, lines, hooks = _read_numbers(cfg, tool, rec, env)
+    files, lines, hooks, note = _read_numbers(cfg, tool, rec, env)
 
     def n(x, unit=""):
         return "셀 수 없음" if x is None else "%s%s" % (x, unit)
@@ -1216,6 +1273,8 @@ def read_diff(cfg, project, home, repo, tool_id, env=None):
                  "- 바뀐 파일 수: " + n(files),
                  "- 절차 파일에서 바뀐 줄 수: " + n(lines),
                  "- hooks/ 아래 바뀐 것: " + n(hooks)]
+    if note is not None:
+        lines_out.append(note)
     if files is None and lines is None and hooks is None:
         hooks_json, decl = _installed_hooks(rec.get("installPath"))
         lines_out += ["- 앞 판과 견줄 수 없어 깔린 판을 그대로 봄:",

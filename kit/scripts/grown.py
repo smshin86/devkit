@@ -1182,6 +1182,137 @@ def signals(cases, rows, tools, now, known, which):
     return []
 
 
+# ---------- doctor의 「자란 도구」 절 ----------
+
+ST_RETIRED_ON = "내려 둠인데 켜져 있음"
+ST_RETIRED = "내려 둠"
+ST_GONE = "선반에 없음"
+ST_CHANGED = "바뀜"
+ST_BEHIND = "뒤처짐"
+ST_OFF = "없음"
+ST_OK = "깔림"
+CMD_MADE_NO_SYNC = "— 사본과 맞추기는 이 판에 없다"
+
+
+def _local_records(cfg, key):
+    """깔린 기록에서 그 꾸러미의 local 기록들(dict) 가운데 projectPath가 글인 것."""
+    state, data = _conduct().read_json(Path(cfg) / "plugins" / "installed_plugins.json")
+    if state != "ok" or not isinstance(data, dict) or not isinstance(data.get("plugins"), dict):
+        return []
+    recs = data["plugins"].get(key)
+    if not isinstance(recs, list):
+        return []
+    return [r for r in recs if isinstance(r, dict) and r.get("scope") == "local" and isinstance(r.get("projectPath"), str) and r["projectPath"] != ""]
+
+
+def _pack_version(pack):
+    state, data = _conduct().read_json(Path(pack) / ".claude-plugin" / "plugin.json")
+    if state == "ok" and isinstance(data, dict) and isinstance(data.get("version"), str):
+        return data["version"]
+    return None
+
+
+def _doctor_state(home, cfg, project, now):
+    if home is None:
+        raise GrownError(MSG_NO_HOME)
+    if cfg is None:
+        raise GrownError("설정 폴더를 찾지 못함")
+    c = _conduct()
+    home, project = Path(home), Path(project)
+    shelf = os.path.join(str(home), *SHELF_PARTS)
+    t_items, t_bad = read_list(home.joinpath(*TOOLS_PARTS))
+    r_items, r_bad = read_list(home.joinpath(*ROWS_PARTS))
+    bad = ["tools.md %d번째 줄" % n for n in t_bad] + ["rows.md %d번째 줄" % n for n in r_bad]
+    if now is None:
+        now_dt = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    else:
+        now_dt = datetime.datetime.strptime(now, TIME_FORM)
+    where = _show(project, home)
+    tools_latest = latest(t_items, lambda x: x[1])
+    rows_latest = latest(r_items, lambda x: (x[1], x[2]))
+    here = os.path.realpath(str(project))
+    out_tools = []
+    for name in sorted(tools_latest):
+        cells = tools_latest[name]
+        made = cells[2] == "만든 스킬"
+        key = ("made" if made else name) + "@" + MARKET
+        target = MADE if made else name
+        row_tool = "made:" + name if made else name
+        pack = os.path.join(shelf, MADE) if made else os.path.join(shelf, FOUND, name)
+        folder = os.path.join(pack, "skills", name)
+        is_on = c.enabled(key, cfg, project) is True
+        cmd = None
+        if cells[9] == "내려 둠":
+            if is_on:
+                state, cmd = ST_RETIRED_ON, "grown.py drop %s --project %s" % (target, where)
+            else:
+                state = ST_RETIRED
+        elif os.path.islink(folder) or not os.path.isdir(folder):
+            state = ST_GONE
+            cmd = CMD_MADE_NO_SYNC if made else "grown.py put --again %s --project %s" % (name, where)
+        else:
+            try:
+                ents, _files = disk_entries(folder)
+                changed = fingerprint(ents) != cells[6]
+            except GrownError:
+                changed = True
+            if changed:
+                state = ST_CHANGED
+                cmd = ("적어 둔 판으로 되살릴지(지금 선반 폴더를 사람이 옮긴 뒤 grown.py put --again %s --project %s) · "
+                       "지금 것을 읽고 새 줄로 적을지 묻는다 — 다른 파일은 grown.py fetch %s 이 풀어 둔 것과 견줘 본다" % (name, where, name))
+            else:
+                shelf_ver = _pack_version(pack)
+                mine = [r for r in _local_records(cfg, key) if os.path.realpath(r["projectPath"]) == here]
+                behind = (is_on and shelf_ver is not None and bool(mine)
+                          and isinstance(mine[0].get("version"), str) and mine[0]["version"] != shelf_ver)
+                if behind:
+                    state, cmd = ST_BEHIND, "claude plugin update %s --scope local" % key
+                elif not is_on:
+                    state = ST_OFF
+                    if any(rc_[2] == row_tool and rc_[3] in LIVE for rc_ in rows_latest.values()):
+                        cmd = "grown.py on %s --project %s" % (target, where)
+                else:
+                    state = ST_OK
+        stale = False
+        if cells[9] == "씀":
+            checks = [cells[0]] + [r[0] for _n, r in r_items if r[2] == row_tool]
+            stale = now_dt - datetime.datetime.strptime(max(checks), TIME_FORM) > datetime.timedelta(days=STALE_DAYS)
+        out_tools.append({"name": name, "sort": cells[2], "state": state, "stale": stale, "cmd": cmd})
+    # 이 프로젝트의 로컬 설정에서 선반 꾸러미를 켠 줄
+    unlisted, norecord = [], []
+    st, data = c.read_json(project / ".claude" / "settings.local.json")
+    ep = data.get("enabledPlugins") if st == "ok" and isinstance(data, dict) else None
+    suffix = "@" + MARKET
+    keys = sorted(k for k, v in ep.items() if isinstance(k, str) and k.endswith(suffix) and v is True) if isinstance(ep, dict) else []
+    for key in keys:
+        nm = key[:-len(suffix)]
+        if nm == "":
+            continue
+        if nm == MADE:
+            mine_ = [x for x in tools_latest.values() if x[2] == "만든 스킬"]
+        else:
+            mine_ = [x for x in [tools_latest.get(nm)] if x is not None and x[2] == "찾은 스킬"]
+        if not mine_:                                   # 줄이 하나도 없다(내려 둠 줄은 위의 상태가 이미 묻는다)
+            unlisted.append({"name": nm, "cmd": "grown.py drop %s --project %s" % (nm, where)})
+        elif any(x[9] == "씀" for x in mine_) and not any(rp == here for _p, rp in _local_paths(cfg, key)):
+            norecord.append({"name": nm, "cmd": "grown.py on %s --project %s" % (nm, where)})
+    asks = (sum(1 for t in out_tools if t["state"] in (ST_RETIRED_ON, ST_CHANGED))
+            + sum(1 for t in out_tools if t["state"] == ST_OFF and t["cmd"] is not None) + len(unlisted) + len(norecord))
+    return {"tools": out_tools, "unlisted": unlisted, "norecord": norecord, "bad": bad, "signals": [], "asks": asks}
+
+
+def doctor_state(home, cfg, project, now, kit):
+    """doctor가 「자란 도구」 절에 싣는 값(읽기만 한다). 읽지 못하면 {"error": <까닭>}. kit은 신호(뒤 판)가 올 자리다."""
+    try:
+        return _doctor_state(home, cfg, project, now)
+    except GrownError as e:
+        why = str(e)
+        prefix = "읽지 못함: "
+        return {"error": why[len(prefix):] if why.startswith(prefix) else why}
+    except Exception as e:
+        return {"error": type(e).__name__}
+
+
 # ---------- 명령 ----------
 
 def _show(p, home):

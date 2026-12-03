@@ -1208,7 +1208,7 @@ def test_diag_grow_no_home(doctor, tmp_path):
 def test_diag_grow_other_keys_unchanged(doctor, tmp_path):
     w, repo = world_with_repo(tmp_path)
     data = dd(doctor, w, repo)
-    assert set(data) == {"self", "git", "tools", "measure", "todo", "fetched", "grow"}
+    assert set(data) == {"self", "git", "tools", "measure", "todo", "fetched", "grow", "grown"}
 
 
 def test_doctor_skill_grow_lines():
