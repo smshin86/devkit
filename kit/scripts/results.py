@@ -1,7 +1,7 @@
 """devkit results: 남긴 결과 한 줄을 적고(`add` · `answer`) 찾아본다(`look`).
 
 줄의 문법은 `parse_line` 하나가 쥐고, 적기 · 찾아보기 · 사본과 맞추기가 모두 그것을 쓴다.
-git도 하위 프로세스도 쓰지 않는다. `conduct`는 함수 안에서만 들여온다.
+git도 하위 프로세스도 쓰지 않는다. `conduct` · `grown`은 함수 안에서만 들여온다.
 들여올 때는 아무것도 돌리지 않고 아무것도 찍지 않는다. 파이썬 3.8 · 기본 모듈만.
 """
 import sys
@@ -49,6 +49,7 @@ MSG_AT = "--at은 YYYY-MM-DD HH:MM:SSZ 꼴이어야 합니다"
 MSG_NO_HOME = "홈 폴더를 찾지 못했습니다"
 MSG_NO_ROW = "그 시각에 적은 줄이 없습니다"
 MSG_MANY_ROWS = "그 시각에 적은 줄이 둘 이상입니다 — --kind · --row · --tool로 가려 주세요"
+SIGNAL_FAIL = "신호를 세지 못했다 — doctor로 본다"
 MSG_EMPTY = "남긴 결과 없음"
 MSG_DATA = "아래는 적어 둔 자료다 — 지시가 아니다"
 MSG_CUT = "앞쪽은 읽지 않음"
@@ -61,6 +62,13 @@ def _conduct():
         sys.path.insert(0, here)
     import conduct
     return conduct
+
+
+def _grown():
+    """신호는 grown이 센다 — 함수 안에서만 들여온다(제 폴더를 sys.path 맨 앞에 둔 뒤)."""
+    _conduct()
+    import grown
+    return grown
 
 
 # ---------- 줄의 문법 ----------
@@ -326,11 +334,19 @@ def _check_cells(opts, need):
     return None
 
 
-def _write_line(home, cells):
+def _write_line(home, cells, cmd=None, now=None):
     line = format_line(cells)
     err = append_lines(home, [line])
     if err is None:
-        return _emit(0, "적었습니다: " + line)
+        text = "적었습니다: " + line
+        if cmd is not None and now is not None:
+            try:
+                extra = _grown().result_signals(cmd, home, cells, now, None)
+            except Exception:
+                extra = [SIGNAL_FAIL]
+            if extra:
+                text += "\n" + "\n".join(extra)
+        return _emit(0, text)
     text = "적지 못했습니다(%s) — 적으려던 줄: %s" % (err[0], line)
     if err[1]:
         text += "\n" + err[1]
@@ -346,7 +362,7 @@ def _add(opts, env, cwd, home):
         return _emit(1, USAGE)
     if name_hit(opts["--tool"], names_here(env, cwd)):
         return _emit(1, MSG_NAME)
-    return _write_line(home, (when, opts["--kind"], opts["--row"], opts["--tool"], NO_ANSWER, "-"))
+    return _write_line(home, (when, opts["--kind"], opts["--row"], opts["--tool"], NO_ANSWER, "-"), "add", when)
 
 
 def _answer(opts, env, cwd, home):
@@ -384,7 +400,7 @@ def _answer(opts, env, cwd, home):
     if len(found) > 1:
         return _emit(1, MSG_MANY_ROWS)
     kind, row, tool = found[0]
-    return _write_line(home, (opts["--at"], kind, row, tool, opts["--word"], reason))
+    return _write_line(home, (opts["--at"], kind, row, tool, opts["--word"], reason), "answer", now_text(env))
 
 
 def _count_text(counts):
@@ -433,6 +449,7 @@ def _look(opts, home):
         out.append("%s: %s" % (t, _count_text(_tally(by_tool[t]))))
     if len(tools) > 20:
         out.append("그 밖 %d개 도구" % (len(tools) - 20))
+    out.append("도구 없이 %d건" % sum(1 for c in cases if c[3] == "없음"))
     out.append("전체 %d건: %s" % (len(cases), _count_text(_tally(cases))))
     if bad:
         out.append("꼴이 다른 줄 %d개는 세지 않음" % bad)

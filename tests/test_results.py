@@ -776,12 +776,12 @@ def test_results_python38_and_imports():
             mods.update(a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom):
             mods.add((node.module or "").split(".")[0])
-    assert mods <= {"os", "sys", "re", "datetime", "pathlib", "conduct"}
+    assert mods <= {"os", "sys", "re", "datetime", "pathlib", "conduct", "grown"}
     for node in tree.body:
         if isinstance(node, ast.Import):
-            assert all(a.name != "conduct" for a in node.names)
+            assert all(a.name not in ("conduct", "grown") for a in node.names)
         if isinstance(node, ast.ImportFrom):
-            assert node.module != "conduct"
+            assert node.module not in ("conduct", "grown")
     idx = [i for i, n in enumerate(tree.body) if isinstance(n, ast.Import)]
     first = tree.body[idx[0]]
     assert [a.name for a in first.names] == ["sys"]
@@ -793,7 +793,7 @@ def test_results_python38_and_imports():
 
 def test_results_import_quiet():
     code = ("import subprocess, sys\nsubprocess.run = None\nsubprocess.Popen = None\n"
-            "sys.path.insert(0, %r)\nimport results\nassert 'conduct' not in sys.modules\nassert sys.dont_write_bytecode\n" % str(SCRIPTS))
+            "sys.path.insert(0, %r)\nimport results\nassert 'conduct' not in sys.modules\nassert 'grown' not in sys.modules\nassert sys.dont_write_bytecode\n" % str(SCRIPTS))
     p = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
     assert p.returncode == 0, p.stderr
     assert p.stdout == b"" and p.stderr == b""

@@ -93,6 +93,7 @@ COMMANDS = {
     "on": (("--project",), (), 1),
     "drop": (("--project",), ("--retire",), 1),
     "make": (("--from", "--name", "--sha", "--where", "--project"), ("--replace",), 0),
+    "row": (("--at", "--tool", "--state", "--when"), (), 0),
 }
 
 
@@ -1192,11 +1193,191 @@ class _Lock(object):
                 pass
 
 
-# ---------- 신호(이 판에는 자리만) ----------
+# ---------- 신호 여섯 ----------
 
-def signals(cases, rows, tools, now, known, which):
-    """→ [(갈래, 글)]. 이 판에서는 아직 비어 있다."""
-    return []
+NO_ANSWER = "답 없음"
+NO_TOOL = "없음"
+MSG_UNKNOWN_TOOL = "목록에 없는 도구"
+SIGNAL_FAIL = "신호를 세지 못했다 — doctor로 본다"
+SIGNAL_KINDS = ("full", "raise", "review1", "review2", "stale", "make")
+PLACE_ORDER = ("줄 2", "줄 3", "줄 4") + tuple("종류 " + k for k in KINDS5)
+
+
+def place_of(case):
+    """결과 건(6칸) → 자란 줄의 자리(`줄 2` · `종류 조사` …) 또는 None."""
+    kind, row = case[1], case[2]
+    if row in ("2", "3", "4"):
+        return "줄 " + row
+    if row in ("5", NO_TOOL) and kind in KINDS5:
+        return "종류 " + kind
+    return None
+
+
+def place_text(place):
+    if place.startswith("줄 "):
+        return place[2:] + "번 줄"
+    return "종류 「%s」" % place[3:]
+
+
+def _mask(tool, known):
+    return tool if known is None or tool in known else MSG_UNKNOWN_TOOL
+
+
+def _tm(text):
+    return datetime.datetime.strptime(text, TIME_FORM)
+
+
+def _place_rank(place):
+    return PLACE_ORDER.index(place) if place in PLACE_ORDER else len(PLACE_ORDER)
+
+
+def signals(cases, rows, tools, now, known, which, usable=None, focus=None):
+    """→ [(갈래, 글)] — 차례는 full · raise · review1 · review2 · stale · make, 같은 갈래 안에서는 자리 차례.
+
+    cases = 접은 결과 건(6칸) · rows · tools = `read_list`의 [(줄 번호, 칸)] · known = 목록에 있는 도구 이름 집합(None이면 가리지 않음)
+    · usable = `row`가 받는 이름 집합(None이면 다 받음) · focus = {"case": 칸, "exact": 참거짓}(방금 적은 건만 본다 · 셈이 꼭 맞을 때만)."""
+    which = set(which)
+    exact = bool(focus and focus.get("exact"))
+    fcase = focus.get("case") if focus else None
+    fplace = place_of(fcase) if fcase else None
+    ordered = [c for _i, c in sorted(enumerate(cases), key=lambda p: (p[1][0], p[0]))]
+    by_place = {}
+    for c in ordered:
+        p = place_of(c)
+        if p is not None:
+            by_place.setdefault(p, []).append(c)
+    row_times = {}
+    for _n, r in rows:
+        row_times.setdefault((r[1], r[2]), []).append(r[0])
+    rows_latest = latest(rows, lambda c: (c[1], c[2]))
+    now_dt = _tm(now) if now else datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+    def later_row(place, tool, t):
+        return any(x > t for x in row_times.get((place, tool), ()))
+
+    def answered(place, tool):
+        return [x for x in by_place.get(place, ()) if x[3] == tool and x[4] != NO_ANSWER]
+
+    found = []                                   # (갈래 순, 자리 순, 도구, 글)
+
+    def add(kind, place, tool, text):
+        found.append((SIGNAL_KINDS.index(kind), _place_rank(place), tool, text))
+
+    if "full" in which:
+        for (at, tool), rc in rows_latest.items():
+            if rc[3] != "시험 중" or (fcase is not None and (at != fplace or tool != fcase[3])):
+                continue
+            n = sum(1 for x in answered(at, tool) if x[0] > rc[0])
+            if n == 3 if exact else n >= 3:
+                add("full", at, tool, "시험이 찼다: %s · %s — 시험 중 줄 뒤에 답한 건이 세 건이다. 새 도구와 옛 도구의 한마디를 나란히 보이고 바꿀지 · 내려 둘지 묻는다"
+                    % (place_text(at), _mask(tool, known)))
+    if "raise" in which:
+        pairs = set((p, x[3]) for p, lst in by_place.items() if p.startswith("종류 ") for x in lst if x[3] != NO_TOOL)
+        for place, tool in pairs:
+            if fcase is not None and (place != fplace or tool != fcase[3] or fcase[4] != "덕"):
+                continue
+            n = sum(1 for x in answered(place, tool) if x[4] == "덕")
+            if n >= 3 and n % 3 == 0 and (usable is None or tool in usable) and (place, tool) not in row_times:
+                kind = place[3:]
+                add("raise", place, tool, "줄을 올릴 때: %s · %s — 「덕」이 %d번이다. 「%s에는 %s를 먼저 쓴다」를 줄로 올릴지 묻는다"
+                    % (place_text(place), _mask(tool, known), n, kind, _mask(tool, known)))
+    if "review1" in which:
+        for place, lst in by_place.items():
+            last = lst[-1]
+            if fcase is not None and (place != fplace or last[:4] != fcase[:4] or not fcase[4].startswith("탓")):
+                continue
+            if last[4].startswith("탓") and last[3] != NO_TOOL and not later_row(place, last[3], last[0]):
+                add("review1", place, last[3], "다시 볼 때: %s · %s — 마지막 한마디가 「탓」이다. 이 줄에 걸리는 다음 일에서 `devkit:seek`으로 다른 도구를 찾아본다"
+                    % (place_text(place), _mask(last[3], known)))
+    if "review2" in which:
+        pairs = set((p, x[3]) for p, lst in by_place.items() for x in lst if x[3] != NO_TOOL)
+        for place, tool in pairs:
+            if fcase is not None and (place != fplace or tool != fcase[3] or fcase[4] != "같음"):
+                continue
+            ans = answered(place, tool)
+            run = 0
+            while run < len(ans) and ans[len(ans) - 1 - run][4] == "같음":
+                run += 1
+            if (run == 3 if exact else run >= 3) and not later_row(place, tool, ans[len(ans) - run][0]):
+                add("review2", place, tool, "다시 볼 때: %s · %s — 「같음」이 세 번 이어졌다. 이 줄에 걸리는 다음 일에서 `devkit:seek`으로 다른 도구를 찾아본다(바꾸지 않기로 하면 `그대로` 줄로 끈다)"
+                    % (place_text(place), _mask(tool, known)))
+    if "stale" in which and focus is None:
+        for name, c in latest(tools, lambda c: c[1]).items():
+            if c[9] != "씀":
+                continue
+            row_tool = "made:" + name if c[2] == "만든 스킬" else name
+            top = max([c[0]] + [r[0] for _n, r in rows if r[2] == row_tool])
+            if now_dt - _tm(top) > datetime.timedelta(days=STALE_DAYS):
+                add("stale", "", name, "다시 볼 때: %s — 확인한 지 %d일이 넘었다(마지막 확인 %s)" % (name, STALE_DAYS, top[:10]))
+    if "make" in which:
+        if fcase is not None:
+            targets = [fcase] if fplace is not None and fplace.startswith("종류 ") else []
+        else:
+            targets = [lst[-1] for p, lst in by_place.items() if p.startswith("종류 ")]
+        for c in targets:
+            if c[3] != NO_TOOL:
+                continue
+            place = place_of(c)
+            span = datetime.timedelta(days=MAKE_DAYS)
+            win = [x for x in by_place.get(place, ()) if x[3] == NO_TOOL and x[0] <= c[0] and _tm(c[0]) - _tm(x[0]) <= span]
+            if len(win) == 2:
+                add("make", place, NO_TOOL, "만들지 물을 때: %s — 도구 없이 한 건이 90일 안에 둘이다(앞 건: %s · 「%s」). 끝 보고의 한마디 물음 바로 뒤에 한 줄로 「스킬로 만들어 둘까요」를 묻는다"
+                    % (place_text(place), win[0][0], win[0][5]))
+    found.sort(key=lambda f: (f[0], f[1], f[2]))
+    return [(SIGNAL_KINDS[f[0]], f[3]) for f in found]
+
+
+def _use_ids(kit):
+    try:
+        data = json.loads((Path(kit) / "tools.json").read_text(encoding="utf-8"))
+        return [t["id"] for t in data["tools"] if isinstance(t, dict) and isinstance(t.get("id"), str) and t.get("use") is True]
+    except Exception:
+        return []
+
+
+def _known(kit, t_items):
+    """결과 줄의 도구 이름 가운데 글에 찍어도 되는 것 — tools.json의 id · tools.md의 이름(만든 스킬은 `made:` 붙임)."""
+    names = set(_tool_ids(kit))
+    for _n, c in t_items:
+        names.add("made:" + c[1] if c[2] == "만든 스킬" else c[1])
+    return names
+
+
+def _usable(kit, t_items):
+    """`row`가 받는 이름 — tools.json의 `use: true` id · 최신 줄이 씀인 찾은 스킬 이름 · 최신 줄이 씀인 만든 스킬의 `made:` 이름."""
+    names = set(_use_ids(kit))
+    names.update(_live_names(t_items, "찾은 스킬"))
+    names.update("made:" + n for n in _live_names(t_items, "만든 스킬"))
+    return names
+
+
+def _read_cases(home):
+    res = _results()
+    cells_list, _bad, _cut = res.read_lines(home)
+    return res.fold(cells_list)
+
+
+def result_signals(cmd, home, cells, now, kit):
+    """results.py가 결과 줄을 적은 뒤 끝에 붙이는 신호 글들. cmd = add(만들지) · answer(시험이 찼다 · 줄을 올릴 때 · 다시 볼 때). 읽지 못하면 예외."""
+    if cmd not in ("add", "answer") or not now:
+        return []
+    cases = _read_cases(home)
+    if cmd == "add":
+        return [t for _k, t in signals(cases, [], [], now, None, ("make",), focus={"case": cells, "exact": True})]
+    kit = kit or _kit()
+    t_items, _b = read_list(Path(home).joinpath(*TOOLS_PARTS))
+    r_items, _b = read_list(Path(home).joinpath(*ROWS_PARTS))
+    got = signals(cases, r_items, t_items, now, _known(kit, t_items), ("full", "raise", "review1", "review2"),
+                  usable=_usable(kit, t_items), focus={"case": cells, "exact": True})
+    return [t for _k, t in got]
+
+
+def _list_signals(home, now, kit):
+    kit = kit or _kit()
+    cases = _read_cases(home)
+    t_items, _b = read_list(Path(home).joinpath(*TOOLS_PARTS))
+    r_items, _b = read_list(Path(home).joinpath(*ROWS_PARTS))
+    return [t for _k, t in signals(cases, r_items, t_items, now or _now(), _known(kit, t_items), SIGNAL_KINDS, usable=_usable(kit, t_items))]
 
 
 # ---------- doctor의 「자란 도구」 절 ----------
@@ -1319,11 +1500,13 @@ def _doctor_state(home, cfg, project, now):
     asks = (sum(1 for t in out_tools if t["state"] in (ST_RETIRED_ON, ST_CHANGED))
             + sum(1 for t in out_tools if t["state"] == ST_OFF and t["cmd"] is not None) + len(unlisted) + len(norecord)
             + (1 if odd > 0 else 0))
-    return {"tools": out_tools, "unlisted": unlisted, "norecord": norecord, "odd": odd, "bad": bad, "signals": [], "asks": asks}
+    head = "다시 볼 때: "                                # doctor가 이 머리를 앞에 붙인다
+    stale_texts = [t[len(head):] for _k, t in signals([], r_items, t_items, now, None, ("stale",))]
+    return {"tools": out_tools, "unlisted": unlisted, "norecord": norecord, "odd": odd, "bad": bad, "signals": stale_texts, "asks": asks}
 
 
 def doctor_state(home, cfg, project, now, kit):
-    """doctor가 「자란 도구」 절에 싣는 값(읽기만 한다). 읽지 못하면 {"error": <까닭>}. kit은 신호(뒤 판)가 올 자리다."""
+    """doctor가 「자란 도구」 절에 싣는 값(읽기만 한다). 읽지 못하면 {"error": <까닭>}. 신호는 확인한 지 오래된 도구(stale)뿐이다."""
     try:
         return _doctor_state(home, cfg, project, now)
     except GrownError as e:
@@ -2010,7 +2193,59 @@ def _drop_cmd(opts, pos, home, env, cwd, claude, now):
     return _emit("drop", 0, "됨", out)
 
 
-def _list_cmd(opts, home, env, cwd):
+def _row_cmd(opts, home, now, kit):
+    at, tool, state = opts["--at"], opts["--tool"], opts["--state"]
+    why = opts.get("--when", "-")
+    if state not in ROW_STATES:
+        raise Refuse("상태는 시험 중 · 씀 · 내려 둠 · 그대로 가운데 하나다")
+    if at == "-":
+        if state != "그대로":
+            raise Refuse("자리 -는 그대로 줄에만 쓴다")
+    elif RE_AT.fullmatch(at) is None:
+        raise Refuse("자리가 아니다(줄 2 · 줄 3 · 줄 4 · 종류 살펴보기 · 글 · 조사 · 설계 · 그 밖)")
+    if why != "-":
+        if state == "그대로":
+            raise Refuse("그대로 줄에는 --when을 쓰지 않는다")
+        if len(why) > MAX_WHEN or any(RE_WHEN_CHAR.fullmatch(ch) is None for ch in why):
+            raise Refuse("--when은 60자까지의 한글 · 영문 · 숫자 · 빈칸 · . , · ( ) - 뿐이다")
+    if check_name_shape(tool[5:] if tool.startswith("made:") else tool) is not None:
+        raise Refuse(MSG_SHAPE)
+    try:
+        t_items, _b = read_list(Path(home).joinpath(*TOOLS_PARTS))
+        r_items, _b = read_list(Path(home).joinpath(*ROWS_PARTS))
+    except GrownError as e:
+        raise Stop(str(e))
+    r_latest = latest(r_items, lambda c: (c[1], c[2]))
+    if tool not in _usable(kit or _kit(), t_items):
+        if not (state == "내려 둠" and any(k[1] == tool and c[3] in LIVE for k, c in r_latest.items())):
+            raise Refuse("목록에 없는 도구다")
+    when = now or _now()
+    new = []
+    if state in ("씀", "시험 중"):
+        kill = LIVE if state == "씀" else ("시험 중",)
+        for (a, t), c in sorted(r_latest.items()):
+            if a == at and t != tool and c[3] in kill:
+                new.append((when, a, t, "내려 둠", "-"))
+    new.append((when, at, tool, state, why))
+    after = dict(r_latest)
+    for c in new:
+        after[(c[1], c[2])] = c
+    live_before = sum(1 for c in r_latest.values() if c[3] in LIVE)
+    live_after = sum(1 for c in after.values() if c[3] in LIVE)
+    if live_after > MAX_LIVE and live_after > live_before:
+        raise Refuse("살아 있는 자란 줄이 열 개다 — 내려 둘 줄을 먼저 고른다")
+    for c in new:
+        if not _line_ok(parse_row_line, format_row_line, c):
+            raise Refuse("줄로 적을 수 없는 값이 있다")
+    lines = [format_row_line(c) for c in new]
+    try:
+        append_list(Path(home).joinpath(*ROWS_PARTS), lines)
+    except (GrownError, OSError):
+        raise Stop("자란 줄을 적지 못했다(rows.md)")
+    return _emit("row", 0, "됨", ["- 적었다: " + l for l in lines])
+
+
+def _list_cmd(opts, home, env, cwd, now=None, kit=None):
     out = ["## 자란 도구"]
     bad_lines = []
     tools_cells = {}
@@ -2040,7 +2275,12 @@ def _list_cmd(opts, home, env, cwd):
     except GrownError:
         out.append("- 읽지 못함(rows.md)")
     out.append("## 신호")
-    out.append("- 없음")
+    try:
+        texts = _list_signals(home, now, kit)
+    except Exception:
+        out.append("- " + SIGNAL_FAIL)
+    else:
+        out += ["- " + t for t in texts] if texts else ["- 없음"]
     out.append("## 꼴이 깨진 줄")
     out += ["- " + t for t in bad_lines] if bad_lines else ["- 없음"]
     return _emit("list", 0, "됨", out)
@@ -2564,6 +2804,8 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
             return _usage(cmd)
         if cmd == "make" and not _make_form_ok(opts, pos):
             return _usage(cmd)
+        if cmd == "row" and not all(k in opts for k in ("--at", "--tool", "--state")):
+            return _usage(cmd)
         if cmd == "drop" and "--retire" in opts and pos[0] == MADE:
             return _emit(cmd, 2, "거절 — " + MSG_BAD_USAGE, ["- --retire는 made에 쓰지 않는다", USAGE])
         if now is not None and not _time_ok(now):
@@ -2573,8 +2815,10 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
             return _check_cmd(opts, home, env, cwd)
         if home is None:
             return _emit(cmd, 1, "멈춤 — " + MSG_NO_HOME)
-        if cmd in ("fetch", "put", "on", "drop", "make"):
+        if cmd in ("fetch", "put", "on", "drop", "make", "row"):
             try:
+                if cmd == "row":
+                    return _row_cmd(opts, home, now, None)
                 if cmd == "fetch":
                     return _fetch_cmd(opts, pos, home, env, cwd, git, base_url)
                 if cmd == "put":
@@ -2588,7 +2832,7 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
                 return _emit(cmd, 1, "거절 — " + str(e), e.lines)
             except GrownError as e:
                 return _emit(cmd, 1, "멈춤 — " + str(e), e.lines)
-        return _list_cmd(opts, home, env, cwd)
+        return _list_cmd(opts, home, env, cwd, now)
     except Exception as e:
         return _emit(cmd, 1, "멈춤 — 예기치 못한 오류: " + type(e).__name__)
 
