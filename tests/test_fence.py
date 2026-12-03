@@ -721,6 +721,16 @@ def test_read_deny_env_exact(mods):
     assert len(F.READ_DENY) == 6 and F.READ_DENY[-1] == "Read(**/.env)"
 
 
+def test_covers_glob_cut_mid_word(mods, tmp_path):
+    """글롭이 낱말 가운데서 잘리는 항목은 그 낱말을 떼어 더 넓게 본다(= 덮음)."""
+    home, project = str(mods["home"]), str(tmp_path / "proj")
+    target = home + "/.devkit-grow/block"
+    covers = mods["fence"].covers
+    assert covers("~/.devkit-gr*", "sandbox", home, project, target) is True
+    assert covers("~/.devkit-grow/results", "sandbox", home, project, target) is False
+    assert covers("~/other*", "sandbox", home, project, target) is True    # 낱말을 떼면 홈 전체 — 지금 코드가 내는 값을 못 박는다
+
+
 def test_screen_has_no_home_path(mods, tmp_path):
     home = mods["home"]
     put(home / "proj" / ".claude" / "settings.json", b"{bad")

@@ -758,7 +758,7 @@ def test_block_no_pycache(tmp_path):
     run_hook(home, "ls")
     run_hook(home, None, files={"file_path": "a.py"})
     assert sorted(p.name for p in scripts.iterdir()) == before
-    assert "__pycache__" not in before or True
+    assert not (scripts / "__pycache__").exists()
 
 
 def test_block_bytes_clean():
