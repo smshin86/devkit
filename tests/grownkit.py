@@ -5,7 +5,9 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -103,3 +105,108 @@ def put_list(w, which, lines):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("".join(l + "\n" for l in lines), encoding="utf-8")
     return p
+
+
+# ---------- 시험용 git 원본 ----------
+
+ORIGIN_LICENSE = "MIT License\n\n지어낸 시험용 글\n"
+ORIGIN_SUBMODULE = "skills/example-notes/example-sub"
+
+
+def git_test_env(tmp_path):
+    """시험이 원본을 만들 때 쓰는 git 환경(진짜 홈 · 사용자 설정에 닿지 않는다)."""
+    cfg = Path(tmp_path) / "git-test-config"
+    if not cfg.exists():
+        cfg.write_text("", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"GIT_CONFIG_GLOBAL": str(cfg), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "example", "GIT_AUTHOR_EMAIL": "example@example.invalid",
+                "GIT_COMMITTER_NAME": "example", "GIT_COMMITTER_EMAIL": "example@example.invalid", "GIT_TERMINAL_PROMPT": "0"})
+    return env
+
+
+def _git(tmp_path, *args):
+    r = subprocess.run(["git"] + list(args), env=git_test_env(tmp_path), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.decode("utf-8").strip()
+
+
+def _origin_paths(tmp_path, source):
+    base = Path(tmp_path) / "origins"
+    return base, base / (source + ".git"), Path(tmp_path) / "origin-work" / source
+
+
+def _commit(tmp_path, gd, work, files, exec_paths, links, submodule, root_files, delete):
+    for rel in delete:
+        (work / rel).unlink()
+    allf = dict(root_files if root_files is not None else {"LICENSE": ORIGIN_LICENSE})
+    allf.update(files)
+    for rel, data in allf.items():
+        p = work / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+    for rel in exec_paths:
+        os.chmod(str(work / rel), 0o755)
+    for rel, target in links:
+        p = work / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, str(p))
+    g = ["-c", "core.bare=false", "--git-dir", str(gd), "--work-tree", str(work)]
+    _git(tmp_path, *(g + ["add", "-A"]))
+    if submodule:
+        path = ORIGIN_SUBMODULE if submodule is True else submodule
+        _git(tmp_path, *(g + ["update-index", "--add", "--cacheinfo", "160000,%s,%s" % ("2" * 40, path)]))
+    _git(tmp_path, *(g + ["commit", "-q", "-m", "example"]))
+    return _git(tmp_path, "--git-dir", str(gd), "rev-parse", "HEAD")
+
+
+def origin(tmp_path, source, files, exec_paths=(), links=(), submodule=False, root_files=None, any_sha=True):
+    """`<tmp>/origins/<source>.git`에 시험용 원본을 만든다 → (base_url, 첫 커밋). files = {저장소 안 길: 글 또는 bytes}.
+
+    root_files가 None이면 뿌리에 LICENSE를 둔다({}면 뿌리 파일 없음). links = [(길, 가리키는 곳)]. submodule은 True(고정 자리) 또는 길."""
+    base, gd, work = _origin_paths(tmp_path, source)
+    gd.parent.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(gd))
+    _git(tmp_path, "config", "--file", str(gd / "config"), "uploadpack.allowAnySHA1InWant", "true" if any_sha else "false")
+    commit = _commit(tmp_path, gd, work, files, exec_paths, links, submodule, root_files, ())
+    return "file://" + str(base) + "/", commit
+
+
+def origin_add(tmp_path, source, files, delete=(), exec_paths=()):
+    """이미 있는 원본에 커밋 하나를 더한다 → 새 커밋."""
+    _base, gd, work = _origin_paths(tmp_path, source)
+    return _commit(tmp_path, gd, work, files, exec_paths, (), False, {}, delete)
+
+
+def git_wrapper(tmp_path, mode="record"):
+    """`git=`에 넘길 가짜: 받은 인자를 JSON 한 줄씩 기록하고 진짜 git으로 넘긴다. mode `no-depth`면 `--depth`가 든 부름은 1로 끝낸다.
+    → (argv 머리, 기록 파일 길)."""
+    script = Path(tmp_path) / "git_wrapper.py"
+    log = Path(tmp_path) / "git_wrapper.log"
+    script.write_text(
+        "import json, os, sys\n"
+        "log, mode, args = sys.argv[1], sys.argv[2], sys.argv[3:]\n"
+        "with open(log, 'a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps({'args': args, 'cwd': os.getcwd()}) + '\\n')\n"
+        "if mode == 'no-depth' and '--depth' in args:\n"
+        "    sys.exit(1)\n"
+        "os.execvp('git', ['git'] + args)\n", encoding="utf-8")
+    return [sys.executable, "-B", str(script), str(log), mode], log
+
+
+def git_calls(log):
+    """기록 파일의 부름들 → [(하위 명령, 인자 목록 · `-c`와 `--git-dir`를 뺀 것)]."""
+    out = []
+    if not Path(log).exists():
+        return out
+    for line in Path(log).read_text(encoding="utf-8").splitlines():
+        args = json.loads(line)["args"]
+        rest, i = [], 0
+        while i < len(args):
+            if args[i] in ("-c", "--git-dir"):
+                i += 2
+                continue
+            rest.append(args[i])
+            i += 1
+        out.append((rest[0], rest[1:]))
+    return out
