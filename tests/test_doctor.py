@@ -650,7 +650,7 @@ def test_diag_writes_nothing(doctor, tmp_path):
 
 
 SKILL = KIT / "skills" / "doctor" / "SKILL.md"
-SKILL_SUBCOMMANDS = {"shape", "diag", "pull", "record", "read-diff", "accept-read", "self", "note", "grow"}
+SKILL_SUBCOMMANDS = {"shape", "diag", "pull", "record", "read-diff", "accept-read", "self", "note", "grow", "fence", "block"}
 
 
 def test_doctor_skill_text():
@@ -979,7 +979,7 @@ def test_dead_real_table_zero_and_sample_fits(doctor, tmp_path):
 def test_skill_no_approved_without_a_watching_user():
     lines = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8").splitlines()
     hit = [l for l in lines if "지켜보지 않는 실행" in l]
-    assert len(hit) == 1 and "`grow --approved`" in hit[0] and "`pull --approved`" in hit[0] and "치지 않는다" in hit[0]
+    assert len(hit) == 1 and "`grow --approved`" in hit[0] and "`pull --approved`" in hit[0] and "치지 않는다" in hit[0] and "`fence --approved`" in hit[0] and "`block add`" in hit[0]
     assert len(lines) <= 60
 
 

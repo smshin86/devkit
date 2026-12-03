@@ -988,3 +988,36 @@ def test_usage_has_block_and_fence(mods):
             "| fence [--probe] [--approved <표> [--only <번호,…>] [--seen-blocked]] [--project DIR] "
             "(pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
     assert mods["doctor"].USAGE == want
+
+
+# ---------- Phase 5 — doctor 스킬 글 ----------
+
+SKILL_FENCE_STEP = ("3. `doctor.py fence --project <지금 프로젝트>`를 돌리고 그 화면(여덟 줄 · 판정 줄 · 적을 것)을 그대로 보인다. "
+                    "설정을 적은 뒤에는 「새 대화에서 doctor를 불러 `doctor.py fence --probe --project <지금 프로젝트>`를 돌린다」고 알린다.")
+SKILL_FENCE_LINES = [
+    "- 겹 점검의 적을 것 — `doctor.py fence`가 보인 번호 목록을 그대로 보인다. 승인되면 화면의 「승인되면:」 줄을 그대로 친다"
+    "(뺀 번호가 있으면 `--only <남긴 번호>`를 붙인다). 이 명령은 권한 물음을 거친다.",
+    "- 막을 줄 적기 — 사용자가 실제로 겪었다고 말한 일만, 사용자가 말한 꼴 · 까닭 · 본 날로 "
+    "`doctor.py block add --group <1–5> --weight <막음|묻기> --form \"<꼴>\" --why \"<까닭>\" --seen <YYYY-MM-DD>`를 친다. "
+    "짐작으로 채우지 않는다. 지우기 · 고치기는 사용자의 손이다. 손으로 고쳤다고 하면 `doctor.py block check`를 돌린다.",
+    "- `fence --approved`나 `block add`가 「쓰지 못했습니다」로 멈추면 찍힌 명령 한 줄을 그대로 보인다 — 사용자가 제 터미널에서 친다.",
+]
+SKILL_FENCE_NO = "- 막을 목록에 걸려 막힌 명령을 다른 꼴로 돌려 치기 · 막을 목록 · 끄는 표식을 셸로 고치기."
+SKILL_WIDE = ("- 지켜보지 않는 실행(사용자가 승인할 수 없는 자리)에서는 `grow --approved` · `pull --approved` · `fence --approved` · "
+              "`block add`를 치지 않는다 — 보인 표만 남기고 멈춘다.")
+
+
+def test_skill_fence_lines():
+    lines = (KIT / "skills" / "doctor" / "SKILL.md").read_text(encoding="utf-8").splitlines()
+    for want in [SKILL_FENCE_STEP] + SKILL_FENCE_LINES + [SKILL_FENCE_NO, SKILL_WIDE]:
+        assert lines.count(want) == 1, want
+    i2 = next(i for i, l in enumerate(lines) if l.startswith("2. 「할 일」에서"))
+    assert lines[i2 + 1] == SKILL_FENCE_STEP
+    i = next(i for i, l in enumerate(lines) if l.startswith("- 사본 주소 받기"))
+    assert lines[i + 1:i + 4] == SKILL_FENCE_LINES and lines[i + 4].startswith("- 맞추기가 「쓰지 못했습니다")
+    j = lines.index("## 4. 하지 않는 것")
+    assert lines[j + 2] == SKILL_FENCE_NO
+    assert len(lines) == 48
+    assert len([l for l in lines if "지켜보지 않는 실행" in l]) == 1
+    for l in [SKILL_FENCE_STEP] + SKILL_FENCE_LINES + [SKILL_FENCE_NO]:
+        assert "--force" not in l and "--all" not in l

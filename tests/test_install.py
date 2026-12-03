@@ -297,7 +297,7 @@ def test_kit_files_exact():
 
 README = KIT / "README.md"
 GLOSSARY = Path(__file__).resolve().parents[1] / "GLOSSARY.md"
-README_LINE4 = ("작은 부탁에는 한 장만 읽힌다. 한 장이 큰 일이라고 가르면 시작 안내(`start`)를 더 읽는다. 이번 판이 프로젝트 안에 만드는 것은 `.devkit/` 폴더 하나와, 승인했을 때만 프로젝트 폴더의 `CLAUDE.local.md`의 두 줄이다 — "
+README_LINE4 = ("작은 부탁에는 한 장만 읽힌다. 한 장이 큰 일이라고 가르면 시작 안내(`start`)를 더 읽는다. 이번 판이 프로젝트 안에 만드는 것은 `.devkit/` 폴더 하나와, 승인했을 때만 프로젝트 폴더의 `CLAUDE.local.md`의 두 줄과 `.claude/settings.local.json`에 더하는 값(`## 막기`)이다 — "
                 "`.devkit/` 안에 길 안내 한 장(`.devkit/guide.md`)을 쓰고, 분석해 달라고 하면 화면 표 한 장(`.devkit/screens.md`)도 쓴다. git 프로젝트면 이 PC의 제외 목록에 한 줄씩 더해진다.")
 
 
@@ -818,7 +818,7 @@ def test_readme_grow_uses_real_command_words():
 def test_readme_unchanged_lines():
     lines = README.read_text(encoding="utf-8").splitlines()
     assert lines[3] == README_LINE4
-    assert lines.count("- devkit은 Claude Code의 거부 규칙·샌드박스를 건드리지 않는다. 쓰고 싶으면 그 도구의 설명서를 따른다.") == 1
+    assert lines.count("- devkit은 Claude Code의 거부 규칙·샌드박스를 묻지 않고는 건드리지 않는다 — `devkit:doctor`의 겹 점검이 보이고 승인받은 값만 더한다(`## 막기`).") == 1
     assert "막아 준다" not in "\n".join(lines)
 
 
@@ -842,3 +842,49 @@ def test_readme_finish_section_says_result_nudge():
     assert sec.index(README_MERGED_LINE) < sec.index(README_RESULT_LINE) < sec.index(README_SWITCH_LINE)
     assert sum("끄는 스위치가 없다" in x for x in sec) == 1
     assert len(sec) == 10
+
+
+# ---------- 0.10.5 막기 ----------
+
+def test_readme_block_section():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    heads = [x for x in lines if x.startswith("## ")]
+    assert heads.count("## 막기") == 1
+    at = heads.index("## 막기")
+    assert heads[at - 1] == "## 비밀값 파일 한 번 더 거르기" and heads[at + 1] == "## 끝내기 전 점검"
+    sec = _readme_section(lines, "## 막기")
+    assert len(sec) <= 32
+    body = "\n".join(sec)
+    for w in ("~/.devkit-grow/block/block.md", "examplectl stop-all", "끄는 스위치는 없다", "모든 셸 명령이 막힌다", "2.1.295", "2.1.314",
+              "bubblewrap", "doctor.py block add", "doctor.py fence", "! <고치는 명령>", "/plugin", "claude plugin disable", "보지 못했다",
+              "seccomp", "못 막는 꼴", "해 없는 명령"):
+        assert w in body, w
+    assert len([x for x in sec if x.startswith("  - ")]) == 8
+    for w in ("막아 준다", "Read(./.env)", ".env*", "지켜보지 않는 실행", "BED_WORDS", "bed_words"):
+        assert w not in body, w
+
+
+def test_readme_block_commands_in_usage():
+    doctor_py = (KIT / "scripts" / "doctor.py").read_text(encoding="utf-8")
+    body = "\n".join(_readme_section(README.read_text(encoding="utf-8").splitlines(), "## 막기"))
+    found = re.findall(r"doctor\.py ((?:block|fence)[^`]*)`", body)
+    assert found
+    for m in found:
+        assert "| " + m.split()[0] + " " in doctor_py, m
+
+
+def test_readme_windows_block_row():
+    rows = [x for x in README.read_text(encoding="utf-8").splitlines() if x.startswith("| Windows | 막을 목록의 훅이 도는지")]
+    assert len(rows) == 1 and "Git Bash 없는 Windows" in rows[0] and "PowerShell" in rows[0]
+
+
+def test_readme_codex_block_row():
+    rows = [x for x in README.read_text(encoding="utf-8").splitlines() if x.startswith("| Codex | 막을 목록의 훅이 없다")]
+    assert len(rows) == 1
+
+
+def test_readme_remove_and_new_pc_block():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    assert "`--remove` 뒤에 남는다" in "\n".join(_readme_section(lines, "## 지우기"))
+    pc = "\n".join(_readme_section(lines, "## 새 PC"))
+    assert "socat" in pc and "켠 프로젝트마다" in pc
