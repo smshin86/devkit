@@ -511,7 +511,8 @@ def measure(kit, cfg, project, home, today, env=None):
         e["HOME"] = str(home)
     e["PYTHONDONTWRITEBYTECODE"] = "1"
     hook_ms = {"session_start": _median_ms(kit / "scripts" / "session_start.py", project, e),
-               "conduct": _median_ms(kit / "scripts" / "conduct.py", project, e)}
+               "conduct": _median_ms(kit / "scripts" / "conduct.py", project, e),
+               "grown": _median_ms(kit / "scripts" / "grown.py", project, e)}
     pj = _plugin_version(kit)
     mismatch = False
     state, mk = c.read_json(kit / ".claude-plugin" / "marketplace.json")
@@ -725,8 +726,8 @@ def diag_text(data):
     out.append("## 잰 것")
     hm = m["hook_ms"]
     out.append("- 상황표 %d줄 · %d자(한도 %d줄 · %d자)" % (m["table_lines"], m["table_chars"], LIMIT_LINES, LIMIT_CHARS))
-    out.append("- 훅 시간(세 번 중간값): 한 장 %s · 상황표 %s (한도 %d ms)" % tuple(
-        ["못 쟀음" if hm[k] is None else "%s ms" % hm[k] for k in ("session_start", "conduct")] + [LIMIT_HOOK_MS]))
+    out.append("- 훅 시간(세 번 중간값): 한 장 %s · 상황표 %s · 자란 줄 %s (한도 %d ms)" % tuple(
+        ["못 쟀음" if hm[k] is None else "%s ms" % hm[k] for k in ("session_start", "conduct", "grown")] + [LIMIT_HOOK_MS]))
     out.append("- 죽은 줄: %s" % ("없음" if not m["dead"] else " / ".join(m["dead"])))
     out.append("- %d일 넘게 확인 안 한 도구: %s" % (STALE_DAYS, "없음" if not m["stale"] else ", ".join(m["stale"])))
     out.append("- 꾸러미 판 글(plugin.json · marketplace.json)이 %s" % ("서로 다름" if m["version_mismatch"] else "서로 같음"))

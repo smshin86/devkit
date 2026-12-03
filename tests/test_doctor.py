@@ -580,11 +580,37 @@ def test_diag_never_proposes_set_aside_tool(doctor, tmp_path):
 def test_measure_hook_ms(doctor, tmp_path):
     w = fake_world(tmp_path)
     m = doctor.measure(KIT, w["cfg"], w["proj"], w["home"], "2026-11-26", env=w["env"])
-    assert set(m["hook_ms"]) == {"session_start", "conduct"}
+    assert set(m["hook_ms"]) == {"session_start", "conduct", "grown"}
     assert all(isinstance(v, (int, float)) and v >= 0 for v in m["hook_ms"].values())
     assert m["table_lines"] == len((KIT / "conduct.md").read_text(encoding="utf-8").splitlines())
     assert m["table_chars"] == len((KIT / "conduct.md").read_text(encoding="utf-8"))
     assert m["dead"] == [] and m["version_mismatch"] in (True, False)
+
+
+def test_diag_hook_line_has_grown(doctor, tmp_path):
+    w, repo = world_with_repo(tmp_path)
+    lines = doctor.diag_text(dd(doctor, w, repo)).splitlines()
+    line = next(l for l in lines if l.startswith("- 훅 시간(세 번 중간값): "))
+    assert line.startswith("- 훅 시간(세 번 중간값): 한 장 ") and " · 상황표 " in line and " · 자란 줄 " in line
+    assert line.endswith(" (한도 %d ms)" % doctor.LIMIT_HOOK_MS)
+    assert line.index("한 장") < line.index("상황표") < line.index("자란 줄")
+
+
+def test_measure_grown_hook_uses_fake_home_only(doctor, tmp_path, monkeypatch):
+    w = fake_world(tmp_path)
+    seen = []
+    real_run = subprocess.run
+
+    def spy(argv, **kw):
+        if str(argv[-1]).endswith("grown.py"):
+            seen.append(kw["env"])
+        return real_run(argv, **kw)
+    monkeypatch.setattr(doctor.subprocess, "run", spy)
+    sneaky = dict(w["env"]); sneaky["HOME"] = "/nonexistent-zz"; sneaky["CLAUDE_CONFIG_DIR"] = "/nonexistent-zz/.claude"
+    doctor.measure(KIT, w["cfg"], w["proj"], w["home"], "2026-11-26", env=sneaky)
+    assert len(seen) == 3
+    for e in seen:
+        assert e["HOME"] == str(w["home"]) and e["CLAUDE_CONFIG_DIR"] == str(w["cfg"])
 
 
 def test_measure_passes_fake_home_to_hooks(doctor, tmp_path, monkeypatch):
@@ -598,7 +624,7 @@ def test_measure_passes_fake_home_to_hooks(doctor, tmp_path, monkeypatch):
     monkeypatch.setattr(doctor.subprocess, "run", spy)
     sneaky = dict(w["env"]); sneaky["HOME"] = "/nonexistent-zz"; sneaky["CLAUDE_CONFIG_DIR"] = "/nonexistent-zz/.claude"
     doctor.measure(KIT, w["cfg"], w["proj"], w["home"], "2026-11-26", env=sneaky)
-    assert len(calls) == 6
+    assert len(calls) == 9
     for kw in calls:
         assert kw["env"]["HOME"] == str(w["home"]) and kw["env"]["CLAUDE_CONFIG_DIR"] == str(w["cfg"])
         assert str(kw["cwd"]) == str(w["proj"])
