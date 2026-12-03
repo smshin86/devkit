@@ -801,6 +801,7 @@ USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fe
          "read-diff <id> | accept-read <id> --commit <커밋> [--today D] | self [--after --scope S [--project DIR]] "
          "| note add|remove|show [--project DIR] | grow [--copy <주소> [--unverified]] [--approved <표>] [--project DIR] "
          "| block add --group <1–5> --weight <막음|묻기> --form <꼴> --why <까닭> --seen <YYYY-MM-DD> | block check|show "
+         "| fence [--probe] [--approved <표> [--only <번호,…>] [--seen-blocked]] [--project DIR] "
          "(pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
 
 
@@ -2045,6 +2046,31 @@ def _block_main(argv):
         return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
 
 
+def _fence_main(argv):
+    """fence — 겹 점검 · 탐침 · 승인된 값 적기. fence 모듈은 여기서만 늦게 들여온다."""
+    got = _parse(argv, {"--approved", "--only", "--project"}, flags=("--probe", "--seen-blocked"))
+    if got is None:
+        return _emit(1, USAGE)
+    opts, _pos = got
+    if ("--only" in opts or "--seen-blocked" in opts) and "--approved" not in opts:
+        return _emit(1, USAGE)
+    if "--probe" in opts and "--approved" in opts:
+        return _emit(1, USAGE)
+    try:
+        c = _conduct()
+        import fence
+        home = c.home_dir(os.environ)
+        if home is None:
+            return _emit(1, "홈 폴더를 찾지 못했습니다")
+        cfg = c.config_dir(os.environ)
+        project = Path(os.path.abspath(opts.get("--project") if "--project" in opts else os.getcwd()))
+        rc, text = fence.run(home, cfg, project, approved=opts.get("--approved"), only=opts.get("--only"), probe_on="--probe" in opts,
+                             seen_blocked="--seen-blocked" in opts, env=os.environ)
+        return _emit(rc, USAGE if text is None else text)
+    except Exception as e:
+        return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
+
+
 def main(argv):
     if argv and argv[0] == "diag":
         return _diag_main(argv[1:])
@@ -2058,6 +2084,8 @@ def main(argv):
         return _grow_main(argv[1:])
     if argv and argv[0] == "block":
         return _block_main(argv[1:])
+    if argv and argv[0] == "fence":
+        return _fence_main(argv[1:])
     if argv and argv[0] == "shape" and len(argv) <= 2:
         path = argv[1] if len(argv) == 2 else DEFAULT_PATH
         data = load_tools(path)
