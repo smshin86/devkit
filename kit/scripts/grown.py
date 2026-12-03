@@ -43,7 +43,7 @@ RE_WHEN_CHAR = re.compile(r"[가-힣A-Za-z0-9 .,·()\-]")
 RE_AT = re.compile(r"줄 [234]|종류 (?:살펴보기|글|조사|설계|그 밖)")
 RE_LICENSE_FILE = re.compile(r"(?i)(LICEN[SC]E|COPYING)([.-][A-Za-z0-9.]+)?")
 RE_BANG = re.compile(r"(?:^|(?<=\s))!`")
-RE_BANG_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})!")
+RE_BANG_FENCE = re.compile(r"(?:`{3,}|~{3,})!")
 RE_AT_REF = re.compile(r"(?:^|(?<=\s))@(?=[A-Za-z0-9_./~-])")
 RE_URL = re.compile(r"(?i)\b(?:https?|ftp)://")
 RE_SECRET = re.compile(r"(?i)api[_ -]?key|token|secret|credential|\.env\b|\.ssh\b|\.aws\b")
@@ -76,6 +76,7 @@ ALLOWED_MADE = frozenset(("name", "description"))
 USAGE = ("쓰는 법: grown.py [list [--project <폴더>] | check --from <폴더> | fetch … | put … | on <이름|made> --project <폴더> |"
          " drop <이름|made> --project <폴더> [--retire] | make … | row --at <자리> --tool <이름> --state <상태> [--when <글>]]")
 
+RE_CMD_WORD = re.compile(r"[a-z][a-z-]{0,15}")
 MSG_NO_HOME = "홈 폴더를 찾지 못함"
 MSG_BAD_USAGE = "쓰는 법이 틀렸다"
 MSG_SHAPE = "이름의 꼴이 아니다(소문자 · 숫자 · 붙임표 · 23자 · 조각 20자)"
@@ -382,7 +383,14 @@ def disk_entries(folder):
     """→ (entries, files) · files = [(rel 글, bytes, executable)]. 거절이면 GrownError(까닭)."""
     folder = str(folder)
     found = []   # (rel bytes, 전체 길, executable, 크기)
-    for top, dirs, names in os.walk(folder, followlinks=False):
+    n_dirs = 0
+
+    def walk_error(e):
+        name = getattr(e, "filename", None)
+        shown = _shown_rel(os.fsencode(os.path.relpath(name, folder))) if name else "?"
+        raise GrownError("읽을 수 없는 폴더: " + shown)
+
+    for top, dirs, names in os.walk(folder, followlinks=False, onerror=walk_error):
         dirs.sort()
         for nm in sorted(dirs + names):
             full = os.path.join(top, nm)
@@ -391,9 +399,15 @@ def disk_entries(folder):
                 raise GrownError("하위 저장소(.git)가 있다")
             if os.path.islink(full):
                 raise GrownError("심볼릭 링크가 있다: " + _shown_rel(rel))
-            st = os.lstat(full)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                raise GrownError("읽을 수 없는 것이 있다: " + _shown_rel(rel))
             kind = st.st_mode & 0o170000
             if nm in dirs:
+                n_dirs += 1
+                if n_dirs > MAX_FILES:
+                    raise GrownError("폴더가 %d개를 넘는다" % MAX_FILES)
                 continue
             if kind != 0o100000:
                 raise GrownError("보통 파일이 아닌 것이 있다: " + _shown_rel(rel))
@@ -401,10 +415,10 @@ def disk_entries(folder):
             if why is not None:
                 raise GrownError("길이 맞지 않다(%s): %s" % (why, _shown_rel(rel)))
             found.append((rel, full, bool(st.st_mode & 0o111), st.st_size))
+            if len(found) > MAX_FILES:          # 한도를 넘는 순간 멈춘다 — 끝까지 걸은 뒤에 견주지 않는다
+                raise GrownError("파일이 %d개를 넘는다" % MAX_FILES)
     if not found:
         raise GrownError("파일이 없다")
-    if len(found) > MAX_FILES:
-        raise GrownError("파일이 %d개를 넘는다" % MAX_FILES)
     total = 0
     for rel, _full, _x, size in found:
         if size > MAX_FILE:
@@ -414,8 +428,11 @@ def disk_entries(folder):
         raise GrownError("모두 합쳐 1 MiB를 넘는다")
     entries, files = [], []
     for rel, full, x, _size in sorted(found, key=lambda f: f[0]):
-        with open(full, "rb") as f:
-            data = f.read()
+        try:
+            with open(full, "rb") as f:
+                data = f.read()
+        except OSError:
+            raise GrownError("읽을 수 없는 파일: " + _shown_rel(rel))
         entries.append((rel, hashlib.sha256(data).hexdigest()))
         files.append((os.fsdecode(rel), data, x))
     return (entries, files)
@@ -449,6 +466,10 @@ def kind_of(rel, executable=False):
     return "그 밖"
 
 
+RE_BLOCK_MARK = re.compile(r"[|>](?:[+-][0-9]?|[0-9][+-]?)?")      # 블록 글 표시(`|` `>` 뒤에 `+` `-` 숫자 한 자리)
+RE_COLON_SPACE = re.compile(r":(?:[ \t]|$)")                         # 값이 새로 시작되는 자리(`:` 뒤가 빈칸이거나 줄 끝)
+
+
 def _unquote(v):
     v = v.strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
@@ -459,7 +480,9 @@ def _unquote(v):
 def read_front(text):
     """→ (상태, 칸 목록, 줄들). 상태 `none`(첫 줄이 --- 아님) · `open`(닫는 --- 없음) · `ok`.
 
-    칸 목록 = [(줄 번호, 열쇠 또는 None, 값)] — 열 0에서 시작하는 줄만(빈 줄 · # 줄 · 들여 쓴 줄은 뺀다)."""
+    칸 목록 = [(줄 번호, 열쇠 또는 None, 값)] — 열 0에서 시작하는 줄(열쇠 없으면 None)과, 바로 앞 열 0 칸에 딸린 값으로 받지 못하는
+    들여 쓴 줄(열쇠 None). 빈 줄 · 열 0의 # 줄은 뺀다. 들여 쓴 줄은 앞 칸의 값이 비었거나 블록 글 표시면 받고, 값이 있는 칸의 이어 쓴 줄은
+    `:` 뒤가 빈칸이거나 줄 끝인 자리가 없을 때만 받는다(받은 들여 쓴 줄은 칸 목록에 올리지 않는다)."""
     lines = [l[:-1] if l.endswith("\r") else l for l in split_lines(text)]
     if not lines or lines[0] != "---":
         return ("none", [], lines)
@@ -471,15 +494,25 @@ def read_front(text):
     if end is None:
         return ("open", [], lines)
     entries = []
+    prev = None                        # 바로 앞 열 0 칸: None(없음 · 꼴을 모름) · "free"(값이 비었거나 블록 표시) · "value"(값이 있음)
     for i in range(1, end):
         l = lines[i]
-        if l.strip() == "" or l.startswith("#") or l[0] in " \t":
+        if l.strip() == "":
+            continue
+        if l[0] in " \t":
+            if not (prev == "free" or (prev == "value" and RE_COLON_SPACE.search(l) is None)):
+                entries.append((i + 1, None, ""))
+            continue
+        if l.startswith("#"):
             continue
         if ":" not in l:
             entries.append((i + 1, None, ""))
+            prev = None
         else:
             k, v = l.split(":", 1)
+            raw = v.strip()
             entries.append((i + 1, k.strip(), _unquote(v)))
+            prev = "free" if raw == "" or RE_BLOCK_MARK.fullmatch(raw) is not None else "value"
     return ("ok", entries, lines)
 
 
@@ -505,6 +538,9 @@ def text_only(files, allowed):
             reasons.append("%s 실행 파일로 적혀 있다" % rel)
     if "SKILL.md" not in names:
         reasons.append("SKILL.md 없음")
+    for rel in names:
+        if rel != "SKILL.md" and rel.rsplit("/", 1)[-1].casefold() == "skill.md":
+            reasons.append("%s SKILL.md는 폴더 뿌리에 하나만 둔다" % rel)
     for rel, data, x in files:
         if kind_of(rel, x) != "글":
             continue
@@ -675,7 +711,7 @@ def _check_cmd(opts, home, env, cwd):
     src = os.path.normpath(src)
 
     def refuse(why):
-        return _emit("check", 1, "거절 — " + why)
+        return _emit("check", 1, "거절 — " + MSG_NOT_MADE, ["- " + why])
 
     if os.path.islink(src):
         return refuse("초안이 심볼릭 링크다")
@@ -740,7 +776,7 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
         if not argv:
             return 0      # 대화 시작 덩이(뒤 판)가 올 자리 — 지금은 아무것도 찍지 않는다
         if argv[0] not in VALUED:
-            return _usage(None)
+            return _usage(argv[0] if RE_CMD_WORD.fullmatch(argv[0]) else None)
         cmd = argv[0]
         opts = _parse(argv[1:], VALUED[cmd])
         if opts is None or (cmd == "check" and "--from" not in opts):

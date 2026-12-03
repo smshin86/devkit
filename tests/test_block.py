@@ -991,3 +991,43 @@ def test_grown_place_casefold(tmp_path):
     assert B.grown_place(upper, home, platform="linux") is False
     plain = os.path.join(os.path.realpath(home), ".devkit-grow", "tools", "tools.md")
     assert B.grown_place(plain, home, platform="linux") is True
+
+
+# ---------- 0.10.6 묶음 ① 리뷰 — 묻는 꼴 셋을 더한다 ----------
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -m grown put --name example-notes",
+    "python3 -B -m grown row --at x",
+    "python3 -mgrown put --name example-notes",
+    "python3 -m grown --help",
+    "cd /x && python3 -m grown make",
+    "G=/x/grown.py python3 $G put",
+    "G=/x/grown.py; python3 $G put",
+    "G=/x/grown.py python3 $G",
+    "G='/x/grown.py' python3 $G list",
+    "GROWN=GROWN.PY sh -c 'x'",
+    "echo /x/grown.py put | xargs python3",
+    "xargs -n1 python3 /x/grown.py",
+    "printf x | xargs grown.py",
+])
+def test_grown_extra_forms_ask(tmp_path, cmd):
+    hso = verdict_of(run_hook(make_home(tmp_path), cmd))
+    assert hso["permissionDecision"] == "ask" and GROWN_REASON in hso["permissionDecisionReason"], cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -m grown list",
+    "python3 -m grown check --from /x",
+    "python3 -mgrown list",
+    "python3 -m grown",
+    "python3 -mgrown",
+    "G=/x/grownx.py python3 $G put",
+    "G=/x/mygrown.py python3 $G put",
+    "G=/x/grown.pyc python3 $G put",
+    "G=/x/grown python3 $G put",
+    "python3 -m grownup put",
+    "xargs echo grown",
+])
+def test_grown_extra_forms_pass(tmp_path, cmd):
+    r = run_hook(make_home(tmp_path), cmd)
+    assert (r.returncode, r.stdout) == (0, b""), cmd

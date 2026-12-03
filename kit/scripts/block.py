@@ -298,6 +298,8 @@ def collect(text, depth, units, raws, looses):
     for m in PROC.finditer(seen):
         collect(m.group(1), depth + 1, units, raws, looses)
 def scan_tokens(toks, depth, units, raws, looses):
+    if grown_assign_xargs(toks):       # 0.10.6 — strip이 떼어 내는 대입 · xargs 앞자리를 grown_hit이 볼 수 있게 조각째 넓게 둔다
+        looses.append(list(toks))
     redirs = []                        # 넘겨쓰기 토큰과 그 대상 — strip이 건너뛰므로 따로 모아 넓게 본다
     for k, t in enumerate(toks):
         if REDIR.match(t):
@@ -490,11 +492,30 @@ GROWN_LINE = Line(5, "묻기", ("grown.py", "<쓰는 명령>"), "지시가 되�
 GROWN_READ = ("list", "check")
 
 
+def grown_assign_xargs(r):
+    """한 조각에 값의 끝 이름이 `grown.py`인 대입이 있거나, `xargs`와 `grown.py`가 함께 있으면 참(다음 낱말과 무관 — 넓게 묻는 꼴)."""
+    names = [name_of(t).lower() for t in r]
+    if "xargs" in names and "grown.py" in names:
+        return True
+    return any(ASSIGN.match(t) and name_of(t.split("=", 1)[1]).lower() == "grown.py" for t in r)
+
+
 def grown_hit(every):
-    """`grown.py` 다음 낱말이 있고 읽기 명령(list · check)이 아니면 참 — 낱말 없이 부르는 것은 안내만 찍는다."""
+    """`grown.py`(또는 `-m grown`) 다음 낱말이 있고 읽기 명령(list · check)이 아니면 참 — 낱말 없이 부르는 것은 안내만 찍는다.
+    넓게 묻는 꼴 둘을 더한다: 값의 끝 이름이 `grown.py`인 대입 · `xargs`와 `grown.py`가 한 조각에."""
     for r in every:
+        if grown_assign_xargs(r):
+            return True
         for k, t in enumerate(r):
-            if name_of(t).lower() == "grown.py" and k + 1 < len(r) and r[k + 1] not in GROWN_READ:
+            if name_of(t).lower() == "grown.py":
+                at = k + 1
+            elif t == "-m" and k + 1 < len(r) and r[k + 1] == "grown":
+                at = k + 2
+            elif t == "-mgrown":
+                at = k + 1
+            else:
+                continue
+            if at < len(r) and r[at] not in GROWN_READ:
                 return True
     return False
 

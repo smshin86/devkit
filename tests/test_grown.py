@@ -65,7 +65,11 @@ def test_grown_imports():
     body = [n for n in tree.body if not (isinstance(n, ast.Expr) and isinstance(getattr(n, "value", None), ast.Constant))]
     assert isinstance(body[0], ast.Import) and body[0].names[0].name == "sys"
     nxt = body[1]
-    assert isinstance(nxt, ast.Assign) and ast.unparse(nxt) == "sys.dont_write_bytecode = True" if hasattr(ast, "unparse") else True
+    assert isinstance(nxt, ast.Assign) and len(nxt.targets) == 1
+    tgt = nxt.targets[0]
+    assert isinstance(tgt, ast.Attribute) and tgt.attr == "dont_write_bytecode"
+    assert isinstance(tgt.value, ast.Name) and tgt.value.id == "sys"
+    assert isinstance(nxt.value, ast.Constant) and nxt.value.value is True
     for n in ast.walk(tree):
         if isinstance(n, ast.Import) and any(a.name == "subprocess" for a in n.names):
             assert n not in top
@@ -405,6 +409,78 @@ def test_text_only_front_shapes(G):
     assert "SKILL.md 없음" in reasons
 
 
+def _front_check(G, front, allowed=None, body="본문\n"):
+    return G.text_only(skill_files(front=front, body=body), allowed or G.ALLOWED_FOUND)
+
+
+def test_text_only_front_all_indented(G):
+    ok, reasons = G.text_only([("SKILL.md", b"---\n  name: x\n  allowed-tools: Bash\n  hooks: {}\n---\nbody\n", False)], G.ALLOWED_FOUND)
+    assert ok is False
+    for n in (2, 3, 4):
+        assert "SKILL.md:%d 머리말 줄의 꼴을 모른다" % n in reasons
+
+
+def test_text_only_front_tab_indented(G):
+    ok, reasons = _front_check(G, "---\n\tname: x\n\thooks: {}\n---\n")
+    assert ok is False and "SKILL.md:2 머리말 줄의 꼴을 모른다" in reasons and "SKILL.md:3 머리말 줄의 꼴을 모른다" in reasons
+
+
+def test_text_only_front_indented_first(G):
+    ok, reasons = _front_check(G, "---\n  hooks: {}\nname: example-notes\ndescription: 설명\n---\n")
+    assert ok is False and reasons == ["SKILL.md:2 머리말 줄의 꼴을 모른다"]
+    ok, reasons = _front_check(G, "---\n# 열 0 글\n  hooks: {}\nname: x\n---\n")
+    assert ok is False and reasons == ["SKILL.md:3 머리말 줄의 꼴을 모른다"]
+
+
+@pytest.mark.parametrize("mark", ["|", ">", ">-", "|+", "|2", ">-2", "|2-"])
+def test_text_only_front_block_scalar_ok(G, mark):
+    front = "---\nname: example-notes\ndescription: %s\n  첫 줄\n  allowed-tools: Bash\n\n  hooks: {}\n---\n" % mark
+    ok, reasons = _front_check(G, front)
+    assert ok is True and reasons == [], reasons
+
+
+def test_text_only_front_empty_value_then_indented_ok(G):
+    ok, reasons = _front_check(G, "---\nname: example-notes\ndescription:\n  설명이 아래로 이어진다\n  hooks: {}\n---\n")
+    assert ok is True and reasons == []
+
+
+def test_text_only_front_quoted_bar_is_not_block(G):
+    ok, reasons = _front_check(G, '---\nname: example-notes\ndescription: "|"\n  hooks: {}\n---\n')
+    assert ok is False and reasons == ["SKILL.md:4 머리말 줄의 꼴을 모른다"]
+
+
+def test_text_only_front_continuation(G):
+    ok, reasons = _front_check(G, "---\nname: example-notes\ndescription: 설명 http://example.org/x\n  이어 쓴 줄 https://example.org/y\n---\n")
+    assert ok is True and reasons == []
+    ok, reasons = _front_check(G, "---\nname: example-notes\ndescription: 설명\n  hooks: {}\n---\n")
+    assert ok is False and reasons == ["SKILL.md:4 머리말 줄의 꼴을 모른다"]
+    ok, reasons = _front_check(G, "---\nname: example-notes\ndescription: 설명\n  끝이 콜론:\n---\n")
+    assert ok is False and reasons == ["SKILL.md:4 머리말 줄의 꼴을 모른다"]
+
+
+def test_text_only_front_col0_still_checked(G):
+    ok, reasons = _front_check(G, "---\nname: example-notes\n# 주석: 열 0\n  # 들여: 쓴 글\ndescription: |\n  hooks: {}\nmodel: x\n---\n")
+    assert ok is False
+    assert reasons == ["SKILL.md:4 머리말 줄의 꼴을 모른다", "SKILL.md:7 머리말 칸 「model」은 받지 않는다"]
+
+
+def test_front_value_ignores_indented(G):
+    text = "---\nname: example-notes\ndescription: |\n  name: other\n---\n"
+    assert G.front_value(text, "name") == "example-notes"
+    assert G.front_value("---\n  name: x\n---\n", "name") is None
+
+
+@pytest.mark.parametrize("rel", ["sub/SKILL.md", "sub/skill.md", "a/b/Skill.MD", "skill.md"])
+def test_text_only_skill_md_outside_root(G, rel):
+    ok, reasons = G.text_only(skill_files(extra={rel: FRONT_OK + "x\n"}), G.ALLOWED_MADE)
+    assert ok is False and "%s SKILL.md는 폴더 뿌리에 하나만 둔다" % rel in reasons
+
+
+def test_text_only_skill_md_root_alone_ok(G):
+    ok, reasons = G.text_only(skill_files(extra={"sub/notes.md": "x\n", "skills.md": "x\n"}), G.ALLOWED_MADE)
+    assert ok is True and reasons == []
+
+
 def test_text_only_bang_head(G):
     ok, reasons = G.text_only(skill_files(body="!`ls`\n"), G.ALLOWED_MADE)
     assert ok is False and "SKILL.md:5 셸 주입(!`)" in reasons
@@ -420,6 +496,19 @@ def test_text_only_bang_fence(G):
     assert ok is False and "SKILL.md:5 셸 주입 울타리" in reasons
     ok, reasons = G.text_only(skill_files(body="   ~~~!\nls\n~~~\n"), G.ALLOWED_MADE)
     assert ok is False and any("셸 주입 울타리" in r for r in reasons)
+
+
+@pytest.mark.parametrize("body", ["    ```!\nls\n```\n", "- ```!\nls\n", "1. ~~~!\nls\n", "> ```!\nls\n", "~~~~!\nls\n",
+                                  "````!\nls\n", "      ```!\nls\n", "\t```!\nls\n", "앞 글 ```!ls\n"])
+def test_text_only_bang_fence_anywhere(G, body):
+    ok, reasons = G.text_only(skill_files(body=body), G.ALLOWED_MADE)
+    assert ok is False and "SKILL.md:5 셸 주입 울타리" in reasons, body
+
+
+@pytest.mark.parametrize("body", ["문의 a!b.example\n", "``!`\n", "~~ ~!\n", "```\nls\n```\n", "좋다!\n"])
+def test_text_only_bang_fence_not_over_caught(G, body):
+    ok, reasons = G.text_only(skill_files(body=body), G.ALLOWED_MADE)
+    assert not any("울타리" in r for r in reasons), body
 
 
 def test_text_only_bang_after_letter(G):
@@ -551,6 +640,85 @@ def test_check_usage_and_missing(G, tmp_path):
     assert rc == 1 and out.splitlines()[0].startswith("grown check: 거절")
 
 
+def _check_refusal(G, w, src):
+    rc, out = run(G, ["check", "--from", str(src)], w)
+    lines = out.splitlines()
+    assert rc == 1, out
+    assert lines[0] == "grown check: 거절 — 만든 스킬의 꼴이 아니다"
+    assert len(lines) >= 2 and all(l.startswith("- ") for l in lines[1:])
+    return lines
+
+
+def test_check_refusal_shape_missing_folder(G, tmp_path):
+    lines = _check_refusal(G, world(tmp_path), tmp_path / "nope")
+    assert lines[1] == "- 초안 폴더가 없다"
+
+
+def test_check_refusal_shape_symlink_draft(G, tmp_path):
+    if not hasattr(os, "symlink"):
+        pytest.skip("symlink 없음")
+    d = _draft(tmp_path)
+    link = tmp_path / "lnk"
+    os.symlink(str(d), str(link))
+    assert _check_refusal(G, world(tmp_path), link)[1] == "- 초안이 심볼릭 링크다"
+
+
+def test_check_refusal_shape_big_file(G, tmp_path):
+    d = _draft(tmp_path, extra={"big.md": "가" * (256 * 1024)})
+    assert "- 256 KiB를 넘는 파일: big.md" in _check_refusal(G, world(tmp_path), d)
+
+
+def test_check_refusal_shape_many_files(G, tmp_path):
+    d = _draft(tmp_path, extra={"n%02d.md" % k: "x\n" for k in range(G.MAX_FILES)})
+    assert "- 파일이 %d개를 넘는다" % G.MAX_FILES in _check_refusal(G, world(tmp_path), d)
+
+
+def test_check_refusal_shape_empty_and_link_inside(G, tmp_path):
+    d = tmp_path / "empty"
+    d.mkdir()
+    assert _check_refusal(G, world(tmp_path), d)[1] == "- 파일이 없다"
+    if hasattr(os, "symlink"):
+        d2 = _draft(tmp_path / "x")
+        os.symlink("SKILL.md", str(d2 / "alias.md"))
+        assert _check_refusal(G, world(tmp_path), d2)[1] == "- 심볼릭 링크가 있다: alias.md"
+
+
+def test_check_refusal_shape_unreadable_file(G, tmp_path):
+    d = _draft(tmp_path, extra={"locked.md": "x\n"})
+    locked = d / "locked.md"
+    os.chmod(str(locked), 0)
+    try:
+        try:
+            locked.read_bytes()
+        except OSError:
+            pass
+        else:
+            pytest.skip("권한을 바꿔도 읽힌다(root 따위)")
+        lines = _check_refusal(G, world(tmp_path), d)
+        assert "- 읽을 수 없는 파일: locked.md" in lines
+    finally:
+        os.chmod(str(locked), 0o644)
+
+
+def test_check_skill_md_below_root(G, tmp_path):
+    d = _draft(tmp_path, extra={"sub/SKILL.md": FRONT_OK + "x\n"})
+    assert "- sub/SKILL.md SKILL.md는 폴더 뿌리에 하나만 둔다" in _check_refusal(G, world(tmp_path), d)
+
+
+def test_disk_entries_stops_when_too_many(G, tmp_path, monkeypatch):
+    d = tmp_path / "wide"
+    for k in range(3):
+        for j in range(G.MAX_FILES):
+            write_skill(d / ("d%d" % k), {"f%02d.md" % j: "x\n"})
+    seen = []
+    real = G.path_ok
+    monkeypatch.setattr(G, "path_ok", lambda raw: seen.append(raw) or real(raw))
+    with pytest.raises(G.GrownError) as e:
+        G.disk_entries(d)
+    assert str(e.value) == "파일이 %d개를 넘는다" % G.MAX_FILES
+    assert len(seen) <= G.MAX_FILES + 1, len(seen)
+
+
 def test_main_arg_rules(G, tmp_path):
     w = world(tmp_path)
     for argv in (["list", "--project"], ["list", "--project", "a", "--project", "b"], ["list", "--bogus", "x"], ["list", "x"],
@@ -563,6 +731,19 @@ def test_main_arg_rules(G, tmp_path):
     rc, out = run(G, ["list"], w, now="2026-12-03 09:00:00Z")
     assert rc == 0
     assert run(G, [], w) == (0, "")
+
+
+@pytest.mark.parametrize("cmd", ["zzz", "fetch", "put", "on", "drop", "make", "row"])
+def test_main_unknown_or_not_yet_command_line(G, tmp_path, cmd):
+    rc, out = run(G, [cmd, "--name", "example-notes"], world(tmp_path))
+    assert rc == 2
+    assert out.splitlines() == ["grown %s: 거절 — 쓰는 법이 틀렸다" % cmd, G.USAGE]
+
+
+def test_main_odd_first_word_has_no_name(G, tmp_path):
+    for first in ("--help", "x" * 40, "a b", "가"):
+        rc, out = run(G, [first], world(tmp_path))
+        assert rc == 2 and out.splitlines() == ["grown: 거절 — 쓰는 법이 틀렸다", G.USAGE], first
 
 
 def test_main_no_home(G, tmp_path):
