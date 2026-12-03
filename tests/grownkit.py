@@ -210,3 +210,91 @@ def git_calls(log):
             i += 1
         out.append((rest[0], rest[1:]))
     return out
+
+
+# ---------- 가짜 claude ----------
+
+def fake_claude(tmp_path, w, fail=()):
+    """`claude=`에 넘길 가짜 → argv 머리. 받은 인자와 cwd를 JSON 한 줄씩 `<tmp>/claude_calls.log`에 적고,
+    마켓 등록 파일 · 깔린 기록 · 그 프로젝트의 로컬 설정만 쓴다(진짜 설정 폴더 · 홈에 닿지 않는다).
+    `fail`에 든 하위 명령(`marketplace add` · `install` · `update` · `enable` · `disable`)은 아무것도 쓰지 않고 1로 끝난다."""
+    script = Path(tmp_path) / "fake_claude.py"
+    state = Path(tmp_path) / "fake_claude_state.json"
+    state.write_text(json.dumps({"cfg": str(w["cfg"]), "log": str(Path(tmp_path) / "claude_calls.log"), "fail": list(fail),
+                                 "tools": str(Path(w["home"]) / ".devkit-grow" / "tools" / "tools.md")}), encoding="utf-8")
+    script.write_text(
+        "import json, os, sys\n"
+        "state = json.load(open(sys.argv[1], encoding='utf-8'))\n"
+        "args = sys.argv[2:]\n"
+        "with open(state['log'], 'a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps({'args': args, 'cwd': os.getcwd(), 'tools_md': os.path.exists(state['tools'])}) + '\\n')\n"
+        "key = ' '.join(args[1:3]) if args[1:2] == ['marketplace'] else (args[1] if len(args) > 1 else '')\n"
+        "if key in state['fail']:\n"
+        "    sys.exit(1)\n"
+        "cwd = os.getcwd()\n"
+        "pdir = os.path.join(state['cfg'], 'plugins')\n"
+        "settings = os.path.join(cwd, '.claude', 'settings.local.json')\n"
+        "def load(p, default):\n"
+        "    try:\n"
+        "        with open(p, encoding='utf-8') as f:\n"
+        "            return json.load(f)\n"
+        "    except FileNotFoundError:\n"
+        "        return default\n"
+        "def save(p, obj):\n"
+        "    os.makedirs(os.path.dirname(p), exist_ok=True)\n"
+        "    with open(p, 'w', encoding='utf-8') as f:\n"
+        "        json.dump(obj, f)\n"
+        "if key == 'marketplace add':\n"
+        "    path = args[3]\n"
+        "    km = load(os.path.join(pdir, 'known_marketplaces.json'), {})\n"
+        "    km['devkit-shelf'] = {'source': {'source': 'directory', 'path': path}, 'installLocation': path}\n"
+        "    save(os.path.join(pdir, 'known_marketplaces.json'), km)\n"
+        "    s = load(settings, {})\n"
+        "    s.setdefault('extraKnownMarketplaces', {})['devkit-shelf'] = {'source': {'source': 'directory', 'path': path}}\n"
+        "    save(settings, s)\n"
+        "elif key == 'install':\n"
+        "    ip = load(os.path.join(pdir, 'installed_plugins.json'), {'version': 2, 'plugins': {}})\n"
+        "    recs = ip['plugins'].setdefault(args[2], [])\n"
+        "    recs[:] = [r for r in recs if not (r.get('scope') == 'local' and r.get('projectPath') == cwd)]\n"
+        "    recs.append({'scope': 'local', 'projectPath': cwd, 'installPath': os.path.join(pdir, 'cache', args[2]), 'version': '0.0.1'})\n"
+        "    save(os.path.join(pdir, 'installed_plugins.json'), ip)\n"
+        "    s = load(settings, {})\n"
+        "    s.setdefault('enabledPlugins', {})[args[2]] = True\n"
+        "    save(settings, s)\n"
+        "elif key in ('enable', 'disable'):\n"
+        "    s = load(settings, {})\n"
+        "    s.setdefault('enabledPlugins', {})[args[2]] = key == 'enable'\n"
+        "    save(settings, s)\n", encoding="utf-8")
+    return [sys.executable, "-B", str(script), str(state)]
+
+
+def claude_fail(claude, fail):
+    """이미 만든 가짜의 `fail` 목록을 바꾼다."""
+    p = Path(claude[3])
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data["fail"] = list(fail)
+    p.write_text(json.dumps(data), encoding="utf-8")
+
+
+def claude_calls(tmp_path):
+    """→ [(인자 목록, cwd)] — 가짜 claude가 받은 부름들."""
+    log = Path(tmp_path) / "claude_calls.log"
+    if not log.exists():
+        return []
+    out = []
+    for line in log.read_text(encoding="utf-8").splitlines():
+        d = json.loads(line)
+        out.append((d["args"], d["cwd"]))
+    return out
+
+
+def claude_records(tmp_path):
+    """→ [{"args", "cwd", "tools_md"}] — 부름마다, 그 부름이 들어온 순간 tools.md가 있었는지까지."""
+    log = Path(tmp_path) / "claude_calls.log"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def read_json_file(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
