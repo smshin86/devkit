@@ -1175,11 +1175,18 @@ RESULT_TAIL = [
 ]
 
 
+GROWN_TAIL = [
+    "- 찾아보기에도 맞는 것이 없으면 `devkit:seek`으로 찾는다 — 찾아도 없으면 이번은 도구 없이 한다.",
+    "- 아래 「이 PC에서 자란 줄」이 2–4번 줄이나 줄이 없던 일에 도구를 「먼저 쓴다」로 적어 두었으면 그 도구를 먼저 쓴다(거기 실린 것이 「있음」이다). "
+    "2–4번 줄이면 그 도구가 그 일의 차례를 정하는 쪽이 되고, 줄이 없던 일이면 차례는 5번 줄 그대로다. 안 열리면 한 번만 말하고 표의 그 줄대로 간다.",
+]
+
+
 def test_conduct_md_result_tail():
     t = CONDUCT_MD.read_text(encoding="utf-8")
     lines = t.splitlines()
-    assert lines[-2:] == RESULT_TAIL
-    assert len(lines) == 25 and len(t) <= 6000
+    assert lines[23:25] == RESULT_TAIL and lines[25:27] == GROWN_TAIL
+    assert len(lines) == 27 and len(t) <= 6000
     assert t.count("devkit:result") == 3      # 꼬리 두 줄 + 5번 줄의 부르는 방식 칸(046)
     assert t.count("\n- 결과물이 남는 일") == 1
 
