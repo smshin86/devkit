@@ -567,3 +567,34 @@ def test_drop_retire_made_usage(G, tmp_path):
     assert rc == 2, out
     assert lines[0] == "grown drop: 거절 — 쓰는 법이 틀렸다" and lines[1] == "- --retire는 made에 쓰지 않는다"
     assert lines[-1].startswith(USAGE_HEAD) and claude_calls(tmp_path) == []
+
+
+# ---------- 머리말의 줄 가르는 글자로 거절(묶음 ② 판정 I) ----------
+
+def test_put_refuses_front_bare_cr(G, tmp_path):
+    md = ("---\nname: example-notes\ndescription: a\rb\nlicense: MIT\n---\n본문 하나\n").encode("utf-8")
+    c = setup(G, tmp_path, files=tree(skill_md=md))
+    rc, out = put(c)
+    assert rc == 1, out
+    assert out.splitlines()[0].startswith("grown put: 거절"), out
+    assert not c.shelf.exists() and not c.tools.exists() and claude_calls(tmp_path) == []
+    assert claude_records(tmp_path) == []
+
+
+# ---------- 쓴 뒤 자기 검사(묶음 ② 판정 N) ----------
+
+def test_put_self_check_catches_different_text(G, tmp_path, monkeypatch):
+    c = setup(G, tmp_path)
+    real_write = G._write_private_tree
+
+    def writes_other_text(dest, files):
+        return real_write(dest, [(rel, data + b"\xed\x8b\x80\xeb\xa6\xb0 \xea\xb8\x80\n" if rel == "SKILL.md" else data, x) for rel, data, x in files])
+    monkeypatch.setattr(G, "_write_private_tree", writes_other_text)
+    rc, out = put(c)
+    assert rc == 1, out
+    assert out.splitlines()[0] == "grown put: 멈춤 — 선반에 쓴 글의 지문이 --sha와 다르다", out
+    assert not (c.shelf / "found" / "example-notes").exists()
+    mk = c.shelf / ".claude-plugin" / "marketplace.json"
+    assert not mk.exists() or read_json_file(mk)["plugins"] == []
+    assert not c.tools.exists()
+    assert claude_calls(tmp_path) == []

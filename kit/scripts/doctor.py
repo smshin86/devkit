@@ -754,6 +754,8 @@ def diag_text(data):
             body.append("- %s(%s): %s%s%s" % (t["name"], t["sort"], t["state"], " · 확인한 지 %d일 넘음" % STALE_DAYS if t["stale"] else "",
                                              "" if t["cmd"] is None else " → " + t["cmd"]))
         body += ["- 줄 없이 켜져 있음: %s → %s" % (u["name"], u["cmd"]) for u in gr["unlisted"]]
+        if gr.get("odd", 0) > 0:
+            body.append("- 줄 없이 켜져 있음: 이름의 꼴이 맞지 않는 열쇠 %d개 — 이 프로젝트의 로컬 설정(.claude/settings.local.json)을 사람이 본다" % gr["odd"])
         body += ["- 켜져 있는데 깔린 기록이 없음: %s → %s" % (u["name"], u["cmd"]) for u in gr["norecord"]]
         if gr["bad"]:
             body.append("- 꼴이 깨진 줄: " + ", ".join(gr["bad"]))
@@ -1141,7 +1143,7 @@ MARKET_LIST = ".claude-plugin/marketplace.json"
 
 
 def _pack_root(loc, commit, plugin_name, env):
-    """그 커밋의 마켓 목록 파일에서 plugin_name 항목의 `./<폴더>`를 읽어 <폴더>를 돌려준다. 읽지 못하거나 상대 길이 아니거나 저장소 뿌리면 None."""
+    """그 커밋의 마켓 목록 파일에서 plugin_name 항목의 `./<폴더>`를 읽어 <폴더>를 돌려준다. 읽지 못하거나 상대 길이 아니거나 저장소 뿌리거나 길에 빈 조각 · `.` · `..` · `\\`가 있으면 None."""
     rc, raw = _git(loc, "show", commit + ":" + MARKET_LIST, env_extra=env)
     if rc != 0:
         return None
@@ -1151,10 +1153,12 @@ def _pack_root(loc, commit, plugin_name, env):
         source = item["source"]
     except (ValueError, KeyError, TypeError, StopIteration):
         return None
-    if not isinstance(source, str) or not source.startswith("./") or ".." in source.split("/"):
+    if not isinstance(source, str) or not source.startswith("./") or "\\" in source:
         return None
-    root = source[2:].strip("/")
-    return root if root != "" else None
+    pieces = source[2:].rstrip("/").split("/")
+    if any(x in ("", ".", "..") for x in pieces):      # 빈 조각 · `.` · `..`이 하나라도 있으면 읽지 못한 것으로 친다 — 더 보이는 쪽(저장소 전체)으로 물러선다
+        return None
+    return "/".join(pieces)
 
 
 def _read_numbers(cfg, tool, rec, env):

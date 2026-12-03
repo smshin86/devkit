@@ -1031,3 +1031,46 @@ def test_grown_extra_forms_ask(tmp_path, cmd):
 def test_grown_extra_forms_pass(tmp_path, cmd):
     r = run_hook(make_home(tmp_path), cmd)
     assert (r.returncode, r.stdout) == (0, b""), cmd
+
+
+# ---------- 묶음 ② 판정 L — 넓힌 조각은 grown_hit만 본다(사용자 막을 줄과의 맞춤은 0.10.5 그대로) ----------
+
+WIDE_CMDS = [
+    "xargs echo examplectl stop-all grown.py",
+    "FOO=x/grown.py echo examplectl stop-all",
+]
+
+
+@pytest.mark.parametrize("cmd", WIDE_CMDS)
+def test_wide_pieces_do_not_reach_user_line(cmd):
+    assert B.decide(LIST, cmd) is None                              # grown=False — 0.10.5와 같다
+    hit = B.decide(LIST, cmd, grown=True)
+    assert hit is B.GROWN_LINE                                      # grown.py 때문에 묻는 것은 그대로 · 사용자 줄로는 막히지 않는다
+    assert hit.weight == "묻기"
+
+
+@pytest.mark.parametrize("grown", [False, True])
+def test_plain_user_line_still_blocks(grown):
+    hit = B.decide(LIST, XC, grown=grown)
+    assert hit is not None and hit.weight == "막음" and hit.words == ("examplectl", "stop-all")
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -m grown put --name example-notes",
+    "G=/x/grown.py python3 $G put",
+    "echo /x/grown.py put | xargs python3",
+    "xargs -n1 python3 /x/grown.py",
+])
+def test_wide_forms_still_ask_with_grown(cmd):
+    assert B.decide(B.builtin_lines(), cmd) is None
+    assert B.decide(B.builtin_lines(), cmd, grown=True) is B.GROWN_LINE
+
+
+def test_wide_forms_with_user_line_present_still_ask():
+    assert B.decide(LIST, "G=/x/grown.py python3 $G put", grown=True) is B.GROWN_LINE
+    assert B.decide(LIST, "printf x | xargs grown.py", grown=True) is B.GROWN_LINE
+
+
+def test_wide_forms_user_line_in_same_command_still_blocks():
+    assert B.decide(LIST, XC + " && xargs echo grown.py", grown=True).weight == "막음"
+    assert B.decide(LIST, "FOO=x/grown.py " + XC, grown=True).weight == "막음"      # 앞 대입을 뗀 프로그램 조각이 맞는다

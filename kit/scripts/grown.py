@@ -286,7 +286,7 @@ def _mkdir_private(p):
 
 
 def append_list(path, lines):
-    """끝 `\\n` 없는 줄들을 `os.write` 한 번으로 덧붙인다(O_APPEND · 0600). 파일이 `\\n`으로 끝나지 않으면 앞에 `\\n`."""
+    """끝 `\\n` 없는 줄들을 다 쓸 때까지 `os.write`로 덧붙인다(O_APPEND · 0600 · 0을 돌려주면 OSError). 파일이 `\\n`으로 끝나지 않으면 앞에 `\\n`."""
     path = str(path)
     folder = os.path.dirname(path)
     missing = []
@@ -316,7 +316,11 @@ def append_list(path, lines):
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(path, flags, 0o600)
     try:
-        os.write(fd, data)
+        while data:
+            n = os.write(fd, data)
+            if n <= 0:
+                raise OSError("쓰지 못했다: " + os.path.basename(path))
+            data = data[n:]
     finally:
         os.close(fd)
 
@@ -548,6 +552,16 @@ def front_value(text, key):
     return None
 
 
+RE_FRONT_SPLIT = re.compile("[\x00-\x08\x0a-\x1f\x7f\u0085\u2028\u2029]")
+
+
+def front_split_lines(lines):
+    """read_front가 `ok`로 읽은 줄들에서 머리말(첫 `---`부터 닫는 `---`까지) 안에 줄을 가르는 글자 · 제어 글자(탭 빼고)가 남은 줄 번호들.
+    줄 끝의 `\\r` 하나는 read_front가 이미 뗐다."""
+    end = next(i for i in range(1, len(lines)) if lines[i] == "---")
+    return [i + 1 for i in range(1, end) if RE_FRONT_SPLIT.search(lines[i]) is not None]
+
+
 def text_only(files, allowed):
     """files = [(rel 글, data bytes, executable)] → (ok, [까닭])."""
     reasons = []
@@ -582,6 +596,8 @@ def text_only(files, allowed):
                         reasons.append("SKILL.md:%d 머리말 줄의 꼴을 모른다" % n)
                     elif k not in allowed:
                         reasons.append("SKILL.md:%d 머리말 칸 「%s」은 받지 않는다" % (n, k))
+                for n in front_split_lines(_lines):
+                    reasons.append("SKILL.md:%d 머리말에 줄을 가르는 글자나 제어 글자가 있다" % n)
         for n, line in enumerate(split_lines(text), 1):
             if RE_BANG.search(line) is not None:
                 reasons.append("%s:%d 셸 주입(!`)" % (rel, n))
@@ -1227,7 +1243,7 @@ def _doctor_state(home, cfg, project, now):
         now_dt = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     else:
         now_dt = datetime.datetime.strptime(now, TIME_FORM)
-    where = _show(project, home)
+    where = _project_arg(project, home)
     tools_latest = latest(t_items, lambda x: x[1])
     rows_latest = latest(r_items, lambda x: (x[1], x[2]))
     here = os.path.realpath(str(project))
@@ -1279,7 +1295,7 @@ def _doctor_state(home, cfg, project, now):
             stale = now_dt - datetime.datetime.strptime(max(checks), TIME_FORM) > datetime.timedelta(days=STALE_DAYS)
         out_tools.append({"name": name, "sort": cells[2], "state": state, "stale": stale, "cmd": cmd})
     # 이 프로젝트의 로컬 설정에서 선반 꾸러미를 켠 줄
-    unlisted, norecord = [], []
+    unlisted, norecord, odd = [], [], 0
     st, data = c.read_json(project / ".claude" / "settings.local.json")
     ep = data.get("enabledPlugins") if st == "ok" and isinstance(data, dict) else None
     suffix = "@" + MARKET
@@ -1287,6 +1303,9 @@ def _doctor_state(home, cfg, project, now):
     for key in keys:
         nm = key[:-len(suffix)]
         if nm == "":
+            continue
+        if nm != MADE and check_name_shape(nm) is not None:     # 남이 쓴 글일 수 있다 — 이름을 싣지 않고 수만 센다
+            odd += 1
             continue
         if nm == MADE:
             mine_ = [x for x in tools_latest.values() if x[2] == "만든 스킬"]
@@ -1297,8 +1316,9 @@ def _doctor_state(home, cfg, project, now):
         elif any(x[9] == "씀" for x in mine_) and not any(rp == here for _p, rp in _local_paths(cfg, key)):
             norecord.append({"name": nm, "cmd": "grown.py on %s --project %s" % (nm, where)})
     asks = (sum(1 for t in out_tools if t["state"] in (ST_RETIRED_ON, ST_CHANGED))
-            + sum(1 for t in out_tools if t["state"] == ST_OFF and t["cmd"] is not None) + len(unlisted) + len(norecord))
-    return {"tools": out_tools, "unlisted": unlisted, "norecord": norecord, "bad": bad, "signals": [], "asks": asks}
+            + sum(1 for t in out_tools if t["state"] == ST_OFF and t["cmd"] is not None) + len(unlisted) + len(norecord)
+            + (1 if odd > 0 else 0))
+    return {"tools": out_tools, "unlisted": unlisted, "norecord": norecord, "odd": odd, "bad": bad, "signals": [], "asks": asks}
 
 
 def doctor_state(home, cfg, project, now, kit):
@@ -1323,6 +1343,25 @@ def _show(p, home):
         if h and (p == h or p.startswith(h + "/")):
             return "~" + p[len(h):]
     return p
+
+
+RE_PLAIN_PATH = re.compile(r"[\w@%+=:,./-]+")
+
+
+def _project_arg(project, home):
+    """절의 명령 줄에서 `--project` 뒤에 싣는 프로젝트 길 하나. 제어 글자(U+0000–U+001F · U+007F)가 있으면 `<이 프로젝트 폴더>` ·
+    빈칸이나 셸이 달리 읽는 글자가 없으면 그대로 · 그 밖은 작은따옴표로 싼다(머리의 `~/`는 따옴표 밖)."""
+    shown = _show(project, home)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in shown):
+        return "<이 프로젝트 폴더>"
+    if shown == "~":
+        return shown
+    head = ""
+    if shown.startswith("~/"):
+        head, shown = "~/", shown[2:]
+    if shown == "" or RE_PLAIN_PATH.fullmatch(shown) is not None:
+        return head + shown
+    return head + "'" + shown.replace("'", "'\\''") + "'"
 
 
 def _emit(cmd, rc, status, lines=()):
@@ -1466,10 +1505,13 @@ def _fetch_cmd(opts, pos, home, env, cwd, git, base_url):
             text = None
     desc = front_value(text, "description") if text is not None else None
     lic_front = front_value(text, "license") if text is not None else None
-    has_hooks = False
+    hooks_word = "없음"
     if text is not None:
-        state, ents, _l = read_front(text)
-        has_hooks = state == "ok" and any(k == "hooks" for _n, k, _v in ents)
+        state, ents, front_lines = read_front(text)
+        if state == "ok" and front_split_lines(front_lines):
+            hooks_word = "모름"                 # 머리말을 읽는 쪽이 줄을 다르게 가를 수 있다 — 칸을 단정하지 않는다
+        elif state == "ok" and any(k == "hooks" for _n, k, _v in ents):
+            hooks_word = "있음"
     n_kind = {"글": 0, "스크립트": 0, "그 밖": 0}
     not_text = []
     n_exec = 0
@@ -1517,7 +1559,7 @@ def _fetch_cmd(opts, pos, home, env, cwd, git, base_url):
     if not_text:
         out.append("- 글이 아닌 것: " + ", ".join(not_text))
     out.append("- 실행 파일로 적힌 것: %d(선반에는 실행 비트 없이 옮긴다 — 곧바로 실행하는 꼴이면 돌지 않는다)" % n_exec)
-    out.append("- 머리말의 hooks 칸: " + ("있음" if has_hooks else "없음"))
+    out.append("- 머리말의 hooks 칸: " + hooks_word)
     out.append("- 글만: " + ("예" if text_ok else "아니오"))
     out += ["  - " + _quote(r) for r in why_text[:MAX_SHOWN]]
     if len(why_text) > MAX_SHOWN:
@@ -1879,19 +1921,19 @@ def _on_cmd(opts, pos, home, env, cwd, claude):
             raise Refuse(MSG_NOT_LIVE)
         spots = [(target, live[target], os.path.join(shelf, FOUND, target, "skills", target))]
         calls = "/%s:%s" % (target, target)
-    for n, c, d in spots:
-        if os.path.islink(d) or not os.path.isdir(d):
-            raise Refuse("선반에 없다 — put --again으로 되살린다" if target != MADE else "선반에 없다(%s/skills/%s)" % (MADE, n))
-        try:
-            ents, _files = disk_entries(d)
-        except GrownError:
-            raise Refuse("선반의 글이 적어 둔 것과 다르다(doctor의 「바뀜」)")
-        if fingerprint(ents) != c[6]:
-            raise Refuse("선반의 글이 적어 둔 것과 다르다(doctor의 「바뀜」)")
     key = target + "@" + MARKET
     lock = _Lock(shelf)
     lock.acquire()
     try:
+        for n, c, d in spots:                       # 잠금을 잡은 뒤에 선반의 글을 본다 — 거절이면 아래 finally가 잠금을 푼다
+            if os.path.islink(d) or not os.path.isdir(d):
+                raise Refuse("선반에 없다 — put --again으로 되살린다" if target != MADE else "선반에 없다(%s/skills/%s)" % (MADE, n))
+            try:
+                ents, _files = disk_entries(d)
+            except GrownError:
+                raise Refuse("선반의 글이 적어 둔 것과 다르다(doctor의 「바뀜」)")
+            if fingerprint(ents) != c[6]:
+                raise Refuse("선반의 글이 적어 둔 것과 다르다(doctor의 「바뀜」)")
         mk_before = market_state(cfg, shelf)
         if mk_before == "other":
             raise Stop(MSG_MARKET_OTHER)

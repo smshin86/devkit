@@ -297,9 +297,10 @@ def collect(text, depth, units, raws, looses):
         collect(m.group(1) or m.group(2) or "", depth + 1, units, raws, looses)
     for m in PROC.finditer(seen):
         collect(m.group(1), depth + 1, units, raws, looses)
+class Wide(list): pass                  # 0.10.6 — grown_hit만 보는 조각(사용자 막을 줄과의 맞춤에는 섞지 않는다)
 def scan_tokens(toks, depth, units, raws, looses):
-    if grown_assign_xargs(toks):       # 0.10.6 — strip이 떼어 내는 대입 · xargs 앞자리를 grown_hit이 볼 수 있게 조각째 넓게 둔다
-        looses.append(list(toks))
+    if grown_assign_xargs(toks):       # 0.10.6 — strip이 떼어 내는 대입 · xargs 앞자리를 grown_hit이 볼 수 있게 조각째 따로 둔다
+        looses.append(Wide(toks))
     redirs = []                        # 넘겨쓰기 토큰과 그 대상 — strip이 건너뛰므로 따로 모아 넓게 본다
     for k, t in enumerate(toks):
         if REDIR.match(t):
@@ -361,6 +362,8 @@ def needles(words, exe):                # B1 — 맞으려면 토큰 글 어딘�
 def decide(lines, command, grown=False):   # 6단계 — 막음이 묻기를 이긴다 · 같은 무게면 앞 줄(내장 줄이 앞)
     units, raws, looses = [], [], []
     collect(command, 0, units, raws, looses)
+    wides = [r for r in looses if isinstance(r, Wide)]
+    looses = [r for r in looses if not isinstance(r, Wide)]       # 맞춤 · 토막 · 일량은 0.10.5 그대로 — 넓힌 조각은 grown_hit만 본다
     looses += [[x for x in RAW_SPLIT.split(r) if x] for r in raws]
     units = list({(n, tuple(r)) for n, r in units})             # B1 — 같은 조각은 한 번만 본다
     every = [r for _n, r in units] + looses
@@ -369,7 +372,7 @@ def decide(lines, command, grown=False):   # 6단계 — 막음이 묻기를 이
     if len(cands) * sum(len(r) for r in every) > MAX_WORK:
         raise TooBig()
     hits = [ln for ln in cands if any(unit_hit(n, r, ln.words) for n, r in units) or any(any_hit(r, ln.words) for r in looses)]
-    if grown and grown_hit(every):      # grown.py를 쓰는 명령 — 내장 줄 바로 뒤, 사용자 줄 앞
+    if grown and grown_hit(every + wides):      # grown.py를 쓰는 명령 — 내장 줄 바로 뒤, 사용자 줄 앞
         n = sum(1 for ln in hits if ln.builtin)
         hits = hits[:n] + [GROWN_LINE] + hits[n:]
     return next((ln for ln in hits if ln.weight == "막음"), hits[0] if hits else None)

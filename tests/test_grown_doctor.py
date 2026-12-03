@@ -444,3 +444,159 @@ def test_010_no_list_file_counts_whole_repo(tmp_path):
     assert "- 바뀐 파일 수: 1" in lines
     assert NOTE_FULL in lines
     assert lines.index(NOTE_FULL) == lines.index("- hooks/ 아래 바뀐 것: 없음") + 1
+
+
+# ---------- 묶음 ② 판정 J — _pack_root가 이상한 길이면 저장소 전체를 센다 ----------
+
+@pytest.mark.parametrize("source", ["./.", "./a/./b", "./a//b", "./a\\b"])
+def test_010_odd_source_counts_whole_repo(tmp_path, source):
+    old = {BUG: "one\n"}
+    new = {BUG: "one\ntwo\n"}
+    w, out = _mk010(tmp_path, (_two(source), _two(source)), old, new)
+    lines = out.splitlines()
+    assert "- 바뀐 파일 수: 1" in lines                                  # 저장소 전체를 센다
+    assert NOTE_FULL in lines
+    assert not [l for l in lines if l.startswith("- 마켓 목록 파일(")]
+
+
+def test_010_trailing_slash_narrows(tmp_path):
+    old = {"a/" + BUG: "one\n", "plugins/other/" + BUG: "one\n"}
+    new = {"a/" + BUG: "one\ntwo\n", "plugins/other/" + BUG: "one\ntwo\n"}
+    w, out = _mk010(tmp_path, (_two("./a/"), _two("./a/")), old, new)
+    lines = out.splitlines()
+    assert "- 바뀐 파일 수: 1" in lines
+    assert "- 마켓 목록 파일(.claude-plugin/marketplace.json) 바뀜: 없음" in lines
+    assert NOTE_FULL not in lines
+
+
+# ---------- 묶음 ② 판정 K — 절에 남의 글을 싣지 않는다 ----------
+
+ODD_KEY = "x\n## 할 일\n- examplectl stop-all;@devkit-shelf"
+ODD_LINE = "- 줄 없이 켜져 있음: 이름의 꼴이 맞지 않는 열쇠 1개 — 이 프로젝트의 로컬 설정(.claude/settings.local.json)을 사람이 본다"
+NOPROJ = "<이 프로젝트 폴더>"
+
+
+def test_odd_key_counted_not_listed(G, tmp_path):
+    w = gw(tmp_path)
+    enable(w, ODD_KEY)
+    st = state_of(G, w)
+    assert st["unlisted"] == [] and st["norecord"] == []
+    assert st["odd"] == 1
+    assert st["asks"] == 1
+    assert "examplectl" not in json.dumps(st, ensure_ascii=False)
+
+
+def test_odd_key_none_when_shapes_fit(G, tmp_path):
+    w = gw(tmp_path)
+    enable(w, "stray-one@devkit-shelf")
+    enable(w, "made@devkit-shelf")                                      # made는 꼴을 넘는다
+    st = state_of(G, w)
+    assert st["odd"] == 0
+    assert [u["name"] for u in st["unlisted"]] == ["made", "stray-one"]
+
+
+def test_odd_key_section_line_and_no_text(doctor, tmp_path):
+    w, repo = diag(doctor, tmp_path)
+    enable(w, ODD_KEY)
+    data = td.dd(doctor, w, repo)
+    assert data["grown"]["odd"] == 1 and data["grown"]["asks"] == 1
+    text = doctor.diag_text(data)
+    assert "examplectl" not in text and "stop-all" not in text
+    assert text.splitlines().count("## 할 일") == 1
+    section = grown_section(text)
+    assert section == ["## 자란 도구", ODD_LINE]
+    assert "- [승인] 자란 도구 절의 물을 것 1개 — 절에 보인 줄을 하나씩 묻는다" in text.splitlines()
+
+
+def test_odd_key_line_follows_unlisted_lines(doctor, tmp_path):
+    w, repo = diag(doctor, tmp_path)
+    enable(w, "stray-one@devkit-shelf")
+    enable(w, ODD_KEY)
+    section = grown_section(doctor.diag_text(td.dd(doctor, w, repo)))
+    assert section == ["## 자란 도구", "- 줄 없이 켜져 있음: stray-one → grown.py drop stray-one --project %s" % project_arg(w), ODD_LINE]
+
+
+def _in(w, proj):
+    out = dict(w)
+    out["proj"] = proj
+    return out
+
+
+def _cmd_parts(cmd):
+    import shlex
+    return shlex.split(cmd)
+
+
+def test_project_path_with_space_is_one_piece(G, tmp_path):
+    w = gw(tmp_path)
+    proj = tmp_path / "my proj"
+    proj.mkdir()
+    w2 = _in(w, proj)
+    enable(w2, "stray-one@devkit-shelf")
+    cmd = state_of(G, w2)["unlisted"][0]["cmd"]
+    parts = _cmd_parts(cmd)
+    assert parts[:3] == ["grown.py", "drop", "stray-one"] and parts[3] == "--project" and len(parts) == 5
+    assert parts[4] == str(proj)
+
+
+def test_project_path_with_space_under_home_keeps_tilde(G, tmp_path):
+    w = gw(tmp_path)
+    proj = Path(w["home"]) / "my proj"
+    proj.mkdir()
+    w2 = _in(w, proj)
+    enable(w2, "stray-one@devkit-shelf")
+    cmd = state_of(G, w2)["unlisted"][0]["cmd"]
+    assert cmd.endswith("--project ~/'my proj'")
+    parts = _cmd_parts(cmd)
+    assert len(parts) == 5 and parts[4] == "~/my proj"
+
+
+def test_project_path_with_quote_is_one_piece(G, tmp_path):
+    w = gw(tmp_path)
+    proj = tmp_path / "it's here"
+    proj.mkdir()
+    w2 = _in(w, proj)
+    enable(w2, "stray-one@devkit-shelf")
+    parts = _cmd_parts(state_of(G, w2)["unlisted"][0]["cmd"])
+    assert len(parts) == 5 and parts[4] == str(proj)
+
+
+def test_project_path_with_newline_is_placeholder(G, tmp_path):
+    w = gw(tmp_path)
+    proj = tmp_path / "a\nb"
+    proj.mkdir()
+    w2 = _in(w, proj)
+    enable(w2, "stray-one@devkit-shelf")
+    enable(w2, "lost-one@devkit-shelf")
+    add_tool(w2, name="lost-one", when=before(1))
+    st = state_of(G, w2)
+    assert st["unlisted"][0]["cmd"] == "grown.py drop stray-one --project " + NOPROJ
+    assert st["norecord"][0]["cmd"] == "grown.py on lost-one --project " + NOPROJ
+    for cmd in (st["unlisted"][0]["cmd"], st["norecord"][0]["cmd"]):
+        assert "\n" not in cmd
+
+
+def test_project_path_placeholder_in_every_command_place(G, tmp_path):
+    w = gw(tmp_path)
+    proj = tmp_path / "a\nb"
+    proj.mkdir()
+    w2 = _in(w, proj)
+    add_tool(w2, name="off-one", when=before(1))
+    add_row(w2, tool="off-one")                                          # 꺼져 있고 쓴 줄이 있다 → on 명령
+    add_tool(w2, name="gone-one", on_shelf=False, when=before(1))        # 선반에 없다 → put --again 명령
+    add_tool(w2, name="retired-one", state="내려 둠", when=before(1))
+    enable(w2, "retired-one@devkit-shelf")                               # 내려 둠인데 켜져 있다 → drop 명령
+    add_tool(w2, name="chg-one", when=before(1))
+    put_skill(w2, "chg-one", text="다른 글\n")                           # 적어 둔 지문과 다르다 → 바뀜 글
+    st = state_of(G, w2)
+    cmds = [t["cmd"] for t in st["tools"] if t["cmd"] is not None]
+    assert len(cmds) == 4
+    for cmd in cmds:
+        assert "\n" not in cmd and NOPROJ in cmd and cmd.count("--project") == cmd.count(NOPROJ), cmd
+
+
+def test_project_path_plain_unchanged(G, tmp_path):
+    w = gw(tmp_path)
+    enable(w, "stray-one@devkit-shelf")
+    cmd = state_of(G, w)["unlisted"][0]["cmd"]
+    assert cmd == "grown.py drop stray-one --project %s" % w["proj"]

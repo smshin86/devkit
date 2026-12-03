@@ -513,7 +513,9 @@ def test_fetch_text_from_received_stays_under_header(G, tmp_path):
     assert len(d) <= len("- 설명: ") + G.CUT and "\x1b" not in out
     assert "- 받아서 돌리는 줄: 1" in lines
     assert any(l.startswith("  - SKILL.md:7 「curl ") for l in lines)
-    assert "- 넘을 선: 못 넘음 — 받아서 돌리는 줄이 있다(1줄)" in lines
+    # 설명 칸의 ESC는 머리말 안의 제어 글자라 글만이 아니다(묶음 ② 판정 I) — 넘을 선의 까닭이 하나 더 붙는다
+    assert "- 넘을 선: 못 넘음 — 받아서 돌리는 줄이 있다(1줄) · 모르는 출처인데 글만이 아니다" in lines
+    assert "- 글만: 아니오" in lines and "- 머리말의 hooks 칸: 모름" in lines
 
 
 def test_fetch_license_and_known_lines(G, tmp_path):
@@ -546,3 +548,47 @@ def test_fetch_header_license(G, tmp_path):
     base, _c = origin(tmp_path, SOURCE, tree(), root_files={})
     rc, out = run(G, fetch_argv(), w, base_url=base)
     assert rc == 0 and "- 라이선스: 머리말" in out.splitlines()
+
+
+# ---------- 머리말 안의 줄을 가르는 글자(묶음 ② 판정 I) ----------
+
+SPLIT_REASON = "SKILL.md:%d 머리말에 줄을 가르는 글자나 제어 글자가 있다"
+BARE_CR_MD = ("---\nname: example-notes\ndescription: a\rb\nlicense: MIT\n---\n본문 하나\n").encode("utf-8")
+
+
+def test_fetch_front_bare_cr_hooks_unknown(G, tmp_path):
+    w = world(tmp_path)
+    base, _c = origin(tmp_path, SOURCE, tree(skill_md=BARE_CR_MD))
+    rc, out = run(G, fetch_argv(), w, base_url=base)
+    assert rc == 0, out
+    lines = out.splitlines()
+    assert "- 머리말의 hooks 칸: 모름" in lines
+    assert "- 글만: 아니오" in lines
+    assert "  - " + SPLIT_REASON % 3 in lines
+    assert "\r" not in out
+
+
+def test_fetch_front_bare_cr_with_hooks_key_still_unknown(G, tmp_path):
+    w = world(tmp_path)
+    md = ("---\nname: example-notes\ndescription: a\rb\nhooks: {}\nlicense: MIT\n---\n본문\n").encode("utf-8")
+    base, _c = origin(tmp_path, SOURCE, tree(skill_md=md))
+    rc, out = run(G, fetch_argv(), w, base_url=base)
+    assert rc == 0, out
+    assert "- 머리말의 hooks 칸: 모름" in out.splitlines()
+
+
+def test_fetch_front_clean_hooks_none_and_present(G, tmp_path):
+    w = world(tmp_path)
+    base, _c = origin(tmp_path, SOURCE, tree())
+    rc, out = run(G, fetch_argv(), w, base_url=base)
+    assert rc == 0 and "- 머리말의 hooks 칸: 없음" in out.splitlines() and "- 글만: 예" in out.splitlines()
+    second = tmp_path / "second"
+    second.mkdir()
+    w2 = world(second)
+    md = SKILL_MD.replace("license: MIT\n", "license: MIT\nhooks: {}\n")
+    base2, _c2 = origin(second, SOURCE, tree(skill_md=md))
+    rc, out = run(G, fetch_argv(), w2, base_url=base2)
+    assert rc == 0, out
+    lines = out.splitlines()
+    assert "- 머리말의 hooks 칸: 있음" in lines and "- 글만: 아니오" in lines
+    assert not [l for l in lines if "줄을 가르는 글자" in l]

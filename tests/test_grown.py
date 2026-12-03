@@ -808,3 +808,97 @@ def test_lines_hold_no_path(G, tmp_path):
     w = world(tmp_path)
     for text in (tool_line(G), row_line(G)):
         assert str(w["home"]) not in text and "/" not in text.split(" | ")[0]
+
+
+# ---------- 머리말 안의 줄을 가르는 글자 · 제어 글자(묶음 ② 판정 I) ----------
+
+SPLIT_REASON = "SKILL.md:%d 머리말에 줄을 가르는 글자나 제어 글자가 있다"
+
+
+def raw_md(raw):
+    return [("SKILL.md", raw, False)]
+
+
+BARE_FORMS = {
+    "bare-cr": (b"---\nname: example-notes\ndescription: a\rb\n---\n\xeb\xb3\xb8\xeb\xac\xb8\n", 3),
+    "bare-cr-in-block": (b"---\nname: example-notes\ndescription: |\n  one\r  two\n---\n\xeb\xb3\xb8\xeb\xac\xb8\n", 4),
+    "nel": ("---\nname: example-notes\ndescription: a\u0085b\n---\n본문\n".encode("utf-8"), 3),
+    "line-sep": ("---\nname: example-notes\ndescription: a b\n---\n본문\n".encode("utf-8"), 3),
+    "form-feed": (b"---\nname: example-notes\ndescription: a\x0cb\n---\n\xeb\xb3\xb8\xeb\xac\xb8\n", 3),
+}
+
+
+@pytest.mark.parametrize("form", sorted(BARE_FORMS))
+def test_text_only_front_split_chars_rejected(G, form):
+    raw, n = BARE_FORMS[form]
+    ok, reasons = G.text_only(raw_md(raw), G.ALLOWED_FOUND)
+    assert ok is False
+    assert SPLIT_REASON % n in reasons
+    assert reasons.count(SPLIT_REASON % n) == 1
+
+
+def test_text_only_front_split_chars_made_too(G):
+    raw, n = BARE_FORMS["bare-cr"]
+    ok, reasons = G.text_only(raw_md(raw), G.ALLOWED_MADE)
+    assert ok is False and SPLIT_REASON % n in reasons
+
+
+def test_text_only_front_split_chars_once_per_line_and_per_line_number(G):
+    raw = b"---\nname: example-notes\ndescription: a\rb\x0cc\nlicense: m\x01\n---\nbody\n"
+    ok, reasons = G.text_only(raw_md(raw), G.ALLOWED_FOUND)
+    assert reasons.count(SPLIT_REASON % 3) == 1 and reasons.count(SPLIT_REASON % 4) == 1
+
+
+def test_text_only_front_crlf_accepted(G):
+    raw = b"---\r\nname: example-notes\r\ndescription: a\r\n---\r\n\xeb\xb3\xb8\xeb\xac\xb8\r\n"
+    ok, reasons = G.text_only(raw_md(raw), G.ALLOWED_FOUND)
+    assert ok is True and reasons == []
+
+
+def test_text_only_front_tab_in_value_accepted(G):
+    raw = b"---\nname: example-notes\ndescription: a\tb\n---\nbody\n"
+    ok, reasons = G.text_only(raw_md(raw), G.ALLOWED_FOUND)
+    assert ok is True and reasons == []
+
+
+def test_text_only_body_bare_cr_not_this_reason(G):
+    raw = b"---\nname: example-notes\ndescription: a\n---\nbody\rtwo\x0c\n"
+    ok, reasons = G.text_only(raw_md(raw), G.ALLOWED_FOUND)
+    assert ok is True and reasons == []
+
+
+def test_text_only_split_chars_outside_front_not_flagged_in_other_files(G):
+    files = raw_md(b"---\nname: example-notes\ndescription: a\n---\nbody\n") + [("notes.md", b"a\rb\n", False)]
+    ok, reasons = G.text_only(files, G.ALLOWED_FOUND)
+    assert ok is True and reasons == []
+
+
+# ---------- append_list는 다 쓸 때까지 쓴다(묶음 ② 판정 O) ----------
+
+def test_append_list_writes_until_done(G, tmp_path, monkeypatch):
+    w = world(tmp_path)
+    p = Path(w["home"]) / ".devkit-grow" / "tools" / "tools.md"
+    real_write = os.write
+    calls = []
+
+    def three_at_a_time(fd, data):
+        calls.append(len(data))
+        return real_write(fd, bytes(data)[:3])
+
+    lines = [tool_line(G), tool_line(G, name="example-draft")]
+    with monkeypatch.context() as m:
+        m.setattr(G.os, "write", three_at_a_time)
+        G.append_list(p, lines)
+    assert len(calls) > 3
+    assert p.read_text(encoding="utf-8") == "".join(l + "\n" for l in lines)
+    items, bad = G.read_list(p)
+    assert len(items) == 2 and bad == []
+
+
+def test_append_list_zero_write_raises(G, tmp_path, monkeypatch):
+    w = world(tmp_path)
+    p = Path(w["home"]) / ".devkit-grow" / "tools" / "tools.md"
+    with monkeypatch.context() as m:
+        m.setattr(G.os, "write", lambda fd, data: 0)
+        with pytest.raises(OSError):
+            G.append_list(p, [tool_line(G)])
