@@ -178,6 +178,47 @@ def test_doctor_guide_grown_line():
         assert w not in low, w
 
 
+def _readme_lines():
+    return (SKILLS.parent / "README.md").read_text(encoding="utf-8").splitlines()
+
+
+def _section(lines, head):
+    i = lines.index(head)
+    j = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
+    return lines[i:j]
+
+
+def test_readme_find_make_section():
+    lines = _readme_lines()
+    i = lines.index("## 찾고 만들기")
+    codex = lines.index("## Codex")
+    # 머리가 `## Codex` 절 바로 다음 절이다
+    assert next(k for k in range(codex + 1, len(lines)) if lines[k].startswith("## ")) == i
+    sec = _section(lines, "## 찾고 만들기")
+    assert len(sec) == 11 and sec[-1] == "" and len(sec) <= 14         # 머리 포함 10줄 + 빈 줄
+    assert lines[i + 11] == "## 비밀값 파일 한 번 더 거르기"
+    sec = sec[:-1]
+    body = "\n".join(sec)
+    for w in ("`devkit:seek`", "`devkit:make`", "`/reload-plugins`", "devkit-shelf"):
+        assert w in body, w
+    assert sec[1].startswith("상황표와 남긴 결과에 맞는 것이 없는 일에서는 AI가 바깥 스킬 목록에서 스킬을 찾아(`devkit:seek`)")
+    assert sec[-1] == "Codex에는 이 길이 없다."
+    low = body.lower()
+    for w in BED_WORDS:
+        assert w not in low, w
+
+
+def test_readme_remove_shelf():
+    sec = "\n".join(_section(_readme_lines(), "## 지우기"))
+    assert "grown.py drop" in sec
+    assert "marketplace remove devkit-shelf" in sec
+    assert "plugins/cache/devkit-shelf" in sec
+    lines = _section(_readme_lines(), "## 지우기")
+    k = next(n for n, l in enumerate(lines) if l.startswith("`~/.devkit-grow`(남긴 결과와 받아 둔 사본)는 남는다"))
+    assert lines[k + 1].startswith("선반의 꾸러미는 프로젝트마다 `python3 <devkit 폴더>/kit/scripts/grown.py drop <이름> --project <그 폴더>`로 끈다.")
+    assert lines[k + 2].startswith("Claude Code가 받아 둔 선반 꾸러미의 사본 폴더(`plugins/cache/devkit-shelf`)는")
+
+
 def test_guides_lines():
     for name in NEW_GUIDES:
         assert len(guide(name).split("\n")) - 1 <= 60, name
