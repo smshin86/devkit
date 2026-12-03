@@ -29,6 +29,8 @@ HOOK = {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/se
         "commandWindows": 'python "${CLAUDE_PLUGIN_ROOT}/scripts/session_start.py"'}
 CONDUCT_HOOK = {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/conduct.py"',
                 "commandWindows": 'python "${CLAUDE_PLUGIN_ROOT}/scripts/conduct.py"', "timeout": 10}
+GROWN_HOOK = {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/grown.py"',
+              "commandWindows": 'python "${CLAUDE_PLUGIN_ROOT}/scripts/grown.py"', "timeout": 10}
 GUARD_CMD = '''python3 -I -S -c "__import__('runpy').run_path(__import__('sys').argv[1],run_name='__main__')" "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py"'''
 GUARD_HOOK = {"type": "command", "command": GUARD_CMD, "timeout": 10}
 MASK_CMD = GUARD_CMD.replace("guard.py", "mask.py")
@@ -256,8 +258,8 @@ def test_hooks_json():
     raw = (KIT / "hooks/hooks.json").read_text(encoding="utf-8"); data = json.loads(raw)
     assert list(data) == ["hooks"] and list(data["hooks"]) == ["SessionStart", "PreToolUse", "PreSkillShellCommand", "PostToolUse", "Stop"]
     (group,) = data["hooks"]["SessionStart"]; assert "matcher" not in group
-    (hook, conduct) = group["hooks"]
-    assert hook == HOOK and conduct == CONDUCT_HOOK
+    (hook, conduct, grown) = group["hooks"]
+    assert hook == HOOK and conduct == CONDUCT_HOOK and grown == GROWN_HOOK
     (pre, block, files) = data["hooks"]["PreToolUse"]; assert set(pre) == {"matcher", "hooks"} and pre["matcher"] == "Bash|Read|Grep|Edit|Write"
     (guard,) = pre["hooks"]; assert guard == GUARD_HOOK
     assert block == {"matcher": "Bash", "hooks": [BLOCK_HOOK]}

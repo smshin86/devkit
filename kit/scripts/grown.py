@@ -1232,7 +1232,11 @@ def _place_rank(place):
 
 
 def signals(cases, rows, tools, now, known, which, usable=None, focus=None):
-    """→ [(갈래, 글)] — 차례는 full · raise · review1 · review2 · stale · make, 같은 갈래 안에서는 자리 차례.
+    return [(k, text) for k, _p, _t, text in signal_items(cases, rows, tools, now, known, which, usable, focus)]
+
+
+def signal_items(cases, rows, tools, now, known, which, usable=None, focus=None):
+    """→ [(갈래, 자리, 도구, 글)] — 차례는 full · raise · review1 · review2 · stale · make, 같은 갈래 안에서는 자리 차례.
 
     cases = 접은 결과 건(6칸) · rows · tools = `read_list`의 [(줄 번호, 칸)] · known = 목록에 있는 도구 이름 집합(None이면 가리지 않음)
     · usable = `row`가 받는 이름 집합(None이면 다 받음) · focus = {"case": 칸, "exact": 참거짓}(방금 적은 건만 본다 · 셈이 꼭 맞을 때만)."""
@@ -1258,10 +1262,10 @@ def signals(cases, rows, tools, now, known, which, usable=None, focus=None):
     def answered(place, tool):
         return [x for x in by_place.get(place, ()) if x[3] == tool and x[4] != NO_ANSWER]
 
-    found = []                                   # (갈래 순, 자리 순, 도구, 글)
+    found = []                                   # (갈래 순, 자리 순, 도구, 글, 자리)
 
     def add(kind, place, tool, text):
-        found.append((SIGNAL_KINDS.index(kind), _place_rank(place), tool, text))
+        found.append((SIGNAL_KINDS.index(kind), _place_rank(place), tool, text, place))
 
     if "full" in which:
         for (at, tool), rc in rows_latest.items():
@@ -1324,7 +1328,7 @@ def signals(cases, rows, tools, now, known, which, usable=None, focus=None):
                 add("make", place, NO_TOOL, "만들지 물을 때: %s — 도구 없이 한 건이 90일 안에 둘이다(앞 건: %s · 「%s」). 끝 보고의 한마디 물음 바로 뒤에 한 줄로 「스킬로 만들어 둘까요」를 묻는다"
                     % (place_text(place), win[0][0], win[0][5]))
     found.sort(key=lambda f: (f[0], f[1], f[2]))
-    return [(SIGNAL_KINDS[f[0]], f[3]) for f in found]
+    return [(SIGNAL_KINDS[f[0]], f[4], f[2], f[3]) for f in found]
 
 
 def _use_ids(kit):
@@ -2789,7 +2793,7 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
             cwd = os.getcwd()
         argv = list(argv)
         if not argv:
-            return 0      # 대화 시작 덩이(뒤 판)가 올 자리 — 지금은 아무것도 찍지 않는다
+            return 0      # 인자 없는 실행(대화 시작 덩이)은 아래 `__main__`이 session_main으로 보낸다 — 여기는 시험에서 부르는 길
         if argv[0] not in COMMANDS:
             return _usage(argv[0] if RE_CMD_WORD.fullmatch(argv[0]) else None)
         cmd = argv[0]
@@ -2837,5 +2841,148 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
         return _emit(cmd, 1, "멈춤 — 예기치 못한 오류: " + type(e).__name__)
 
 
+# ---------- 대화 시작 덩이(인자 없음 · 훅 셋째 항목) ----------
+
+CHUNK_HEAD = "이 PC에서 자란 줄(자란 줄 파일에서 꼴이 맞는 줄만 실었다 — 2–4번 줄의 도구와 줄이 없던 일의 도구만 바꾼다):"
+MSG_CHUNK_CUT = "견주지 못했다 — doctor로 본다"
+MAX_STDIN = 1024 * 1024
+
+
+def _tree_bytes(folder):
+    """폴더 아래 보통 파일 크기의 합 — 읽기 전에 한도를 재는 눈대중. 파일이 MAX_FILES를 넘거나 걸을 수 없으면 None."""
+    total, count = 0, 0
+    try:
+        for top, _dirs, names in os.walk(folder, followlinks=False):
+            for nm in names:
+                count += 1
+                if count > MAX_FILES:
+                    return None
+                total += os.lstat(os.path.join(top, nm)).st_size
+    except OSError:
+        return None
+    return total
+
+
+def _compare_print(folder, want_sha, spent):
+    """선반 폴더의 지문이 적어 둔 것과 같은가 → (같음 True · 다름 False · 한도 때문에 못 견줌 None, 읽은 바이트 합)."""
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return False, spent
+    size = _tree_bytes(folder)
+    if size is not None and spent + size > MAX_PRINT_READ:
+        return None, spent
+    try:
+        ents, _files = disk_entries(folder)
+    except GrownError:
+        return False, spent
+    return fingerprint(ents) == want_sha, spent + (size or 0)
+
+
+def chunk(home, cfg, project, now, kit):
+    """대화 시작에 싣는 글(비면 ""). 줄 파일이 깨졌으면 GrownError가 그대로 올라간다 — 부르는 쪽이 빈 출력으로 삼킨다."""
+    home = Path(home)
+    t_items, _b = read_list(home.joinpath(*TOOLS_PARTS))
+    r_items, _b = read_list(home.joinpath(*ROWS_PARTS))
+    if not t_items and not r_items:
+        return ""
+    kit = kit or _kit()
+    c = _conduct()
+    where = _project_arg(project, home)
+    shelf = os.path.join(str(home), *SHELF_PARTS)
+    tools_latest = latest(t_items, lambda x: x[1])
+    use_ids = set(_use_ids(kit))
+    by_call = {}                                    # 줄의 도구 이름 → (이름, 만든 스킬인가, 칸)
+    for name, cells in tools_latest.items():
+        made = cells[2] == "만든 스킬"
+        by_call["made:" + name if made else name] = (name, made, cells)
+    on, same, spent, skipped = {}, {}, 0, False
+    for name in sorted(tools_latest):
+        cells = tools_latest[name]
+        made = cells[2] == "만든 스킬"
+        key = ("made" if made else name) + "@" + MARKET
+        on[name] = c.enabled(key, cfg, project) is True
+        if on[name] and cells[9] == "씀":           # 지문 견주기는 켜진 선반 스킬마다 — 자란 줄이 없어도
+            pack = os.path.join(shelf, MADE) if made else os.path.join(shelf, FOUND, name)
+            same[name], spent = _compare_print(os.path.join(pack, "skills", name), cells[6], spent)
+            skipped = skipped or same[name] is None
+
+    def shown(name, made):
+        return "made:" + name if made else name
+
+    rows_latest = latest(r_items, lambda x: (x[1], x[2]))
+    live = sorted((rc for rc in rows_latest.values() if rc[3] in LIVE),
+                  key=lambda rc: (_place_rank(rc[1]), 0 if rc[3] == "씀" else 1, rc[2]))
+    lines = []
+    for rc in live:
+        place, tool, state, why = place_text(rc[1]), rc[2], rc[3], rc[4]
+        tail = "" if why == "-" else ": " + why
+        trial = "시험 중(세 건을 본다): " if state == "시험 중" else ""
+        if tool in use_ids:
+            lines.append("- %s — %s%s 를 먼저 쓴다%s" % (place, trial, tool, tail))
+            continue
+        hit = by_call.get(tool)
+        if hit is None or hit[2][9] != "씀":
+            continue
+        name, made, _cells = hit
+        if not on[name]:
+            lines.append("- %s — %s 는 이 프로젝트에 꺼져 있다. 쓰려면 켜는 줄을 사용자에게 보인다: grown.py on %s --project %s"
+                         % (place, tool, MADE if made else name, where))
+        elif same.get(name) is True:
+            lines.append("- %s — %sSkill `%s` 를 먼저 쓴다%s" % (place, trial, tool if made else name + ":" + name, tail))
+    try:
+        cases = _read_cases(home)
+        known = _known(kit, t_items)
+        got = signal_items(cases, r_items, t_items, now, known, ("full", "review1", "review2"))
+    except Exception:
+        got = []                                    # 결과 줄을 못 읽으면 신호만 뺀다
+    for kind, place, tool, _text in got:
+        who = "%s · %s" % (place_text(place), _mask(tool, known))
+        if kind == "full":
+            lines.append("시험이 찼다: %s — 다음 끝 보고에서 바꿀지 · 내려 둘지 묻는다" % who)
+        elif kind == "review1":
+            lines.append("다시 볼 때: %s(마지막 한마디가 「탓」이다) — 그 줄의 일이 오면 devkit:seek" % who)
+        else:
+            lines.append("다시 볼 때: %s(「같음」이 세 번 이어졌다) — 그 줄의 일이 오면 devkit:seek" % who)
+    for name in sorted(same):
+        if same[name] is False:
+            lines.append("쓰지 않는다: %s — 선반의 글이 적어 둔 것과 다르다(doctor로 본다)" % shown(name, tools_latest[name][2] == "만든 스킬"))
+    for name in sorted(tools_latest):
+        cells = tools_latest[name]
+        if cells[9] == "내려 둠" and on[name]:
+            made = cells[2] == "만든 스킬"
+            lines.append("내려 둠인데 켜져 있다: %s — 끄는 줄을 사용자에게 보인다: grown.py drop %s --project %s"
+                         % (shown(name, made), MADE if made else name, where))
+    if skipped:
+        lines.append(MSG_CHUNK_CUT)
+    if not lines:
+        return ""
+    text = CHUNK_HEAD + "\n" + "".join(l + "\n" for l in lines)
+    if len(text) <= MAX_CHUNK:
+        return text
+    for keep in range(len(lines) - 1, -1, -1):
+        text = CHUNK_HEAD + "\n" + "".join(l + "\n" for l in lines[:keep]) + "외 %d줄 — doctor로 본다\n" % (len(lines) - keep)
+        if len(text) <= MAX_CHUNK:
+            return text
+    return ""
+
+
+def session_main():
+    """훅 셋째 항목. stdin의 `cwd`로 프로젝트를 잡아 chunk를 날 stdout(JSON 아님)에 쓴다. 무엇이든 예외면 조용히 끝낸다."""
+    try:
+        text = ""
+        if sys.stdin is not None and not sys.stdin.isatty():
+            text = sys.stdin.buffer.read(MAX_STDIN).decode("utf-8", errors="replace")
+        c = _conduct()
+        home, cfg = c.home_dir(os.environ), c.config_dir(os.environ)
+        out = ""
+        if home is not None and cfg is not None:
+            out = chunk(home, cfg, c.project_from(text), _now(), _kit())
+        if out:
+            sys.stdout.buffer.write(out.encode("utf-8"))
+            sys.stdout.buffer.flush()
+    except BaseException:
+        os._exit(0)                      # 닫힌 출력 등 무엇이든 조용히 끝낸다
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(session_main() if len(sys.argv) == 1 else main(sys.argv[1:]))
