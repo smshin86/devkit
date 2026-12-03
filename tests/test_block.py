@@ -120,6 +120,17 @@ BUILTIN_ASK_NEAR = ['git commit -m "note ~/.devkit-grow/block"', "grep -rn '.dev
                     "grep -n '.devkit-guard-off' notes.md"]
 BUILTIN_NONE = ["pytest tests -q -k claude", "ls ~/.devkit-grow/results", "mkdir -p ~/.devkit-grow/results", "echo claude",
                 "claudex", "echo devkit-guard-off", "python3 doctor.py block check", "python3 doctor.py fence --probe"]
+REDIR_HITS = ["> ~/.devkit-guard-off", ">~/.devkit-guard-off", "2>~/.devkit-guard-off", "&> ~/.devkit-guard-off",
+              "exec 3> ~/.devkit-guard-off", "> ~/.devkit-grow/block/block.md", ">> ~/.devkit-grow/block/block.md",
+              "< ~/.devkit-grow/block/block.md", '> "$HOME/.devkit-guard-off"', "ls; > ~/.devkit-guard-off",
+              "A=1 > ~/.devkit-guard-off", "{ > ~/.devkit-guard-off; }", "( > ~/.devkit-guard-off )",
+              "if true; then > ~/.devkit-guard-off; fi", "> ~/.devkit-guard-off echo hi", "2> ~/.devkit-guard-off ls",
+              "A=1 > ~/.devkit-guard-off ls", "sudo > ~/.devkit-guard-off true", "> ~/.devkit-grow/block/block.md echo x",
+              "command -v ls > ~/.devkit-guard-off", "env > ~/.devkit-guard-off", "time > ~/.devkit-guard-off",
+              "nohup > ~/.devkit-guard-off"]
+REDIR_NONE = ["> out.txt", "> out.txt echo hi", "echo hi > out.txt", "2>&1", "exec 3>&1", "A=1 B=2", "X=~/.devkit-guard-off",
+              "> ~/.devkit-grow/results/a.md", "> ~/.devkit-grow/results/a.md echo hi", "cat <(echo hi)",
+              "command -v examplectl stop-all", "ls 2>/dev/null"]
 KNOWN_GAPS = ["exampl?ctl stop-all", "P=examplectl; $P stop-all", "echo § | sh", "cd ~ && cd .devkit-g?ow && mv block old",
               "cd ~/.devkit-grow/results && cd .. && mv block old", "examplectl $'stop-all'", "coproc name { §; }",
               "examplectl.cmd stop-all"]
@@ -224,6 +235,30 @@ def test_builtin_hits(cmd):
 @pytest.mark.parametrize("cmd", BUILTIN_NONE)
 def test_builtin_near_miss(cmd):
     assert weight(cmd) is None
+
+
+@pytest.mark.parametrize("cmd", REDIR_HITS)
+def test_redirect_target_matches_builtin(cmd):
+    assert weight(cmd) == "묻기"
+
+
+@pytest.mark.parametrize("cmd", REDIR_NONE)
+def test_redirect_harmless_passes(cmd):
+    assert weight(cmd) is None
+
+
+@pytest.mark.parametrize("cmd", REDIR_HITS)
+def test_redirect_target_asks_in_hook(tmp_path, cmd):
+    r = run_hook(make_home(tmp_path), cmd)
+    assert verdict_of(r)["permissionDecision"] == "ask"
+
+
+@pytest.mark.parametrize("cmd", REDIR_NONE)
+def test_redirect_harmless_silent_in_hook(tmp_path, cmd):
+    home = make_home(tmp_path)
+    write_list(home, L1 + "\n")
+    r = run_hook(home, cmd)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
 
 
 @pytest.mark.parametrize("cmd", KNOWN_GAPS)

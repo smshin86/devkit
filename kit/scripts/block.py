@@ -297,6 +297,14 @@ def collect(text, depth, units, raws, looses):
     for m in PROC.finditer(seen):
         collect(m.group(1), depth + 1, units, raws, looses)
 def scan_tokens(toks, depth, units, raws, looses):
+    redirs = []                        # 넘겨쓰기 토큰과 그 대상 — strip이 건너뛰므로 따로 모아 넓게 본다
+    for k, t in enumerate(toks):
+        if REDIR.match(t):
+            redirs.append(t)
+            if REDIR_OP.match(t) and k + 1 < len(toks):
+                redirs.append(toks[k + 1])
+    if redirs:
+        looses.append(redirs)
     i, inner = strip(toks)
     for x in inner:
         collect(x, depth + 1, units, raws, looses)
