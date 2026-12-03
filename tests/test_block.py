@@ -791,7 +791,7 @@ def test_hooks_json_block_entry():
     assert pre[1]["hooks"][0]["onFailure"] == "block" and pre[2]["hooks"][0]["onFailure"] == "continue"
     raw = HOOKS.read_text(encoding="utf-8")
     assert "commandWindows" not in json.dumps(pre) and "PowerShell" not in json.dumps(pre)
-    assert raw.count("commandWindows") == 2
+    assert raw.count("commandWindows") == 3
 
 
 def _skill_payload(command, mode="default"):
