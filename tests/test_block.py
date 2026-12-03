@@ -560,7 +560,7 @@ def _inproc(monkeypatch, raw, env, argv=("block.py",)):
 def _inproc_exception(tmp_path, monkeypatch):
     home = make_home(tmp_path)
 
-    def boom(lines, command):
+    def boom(lines, command, grown=False):
         raise RuntimeError("지어낸 오류")
 
     monkeypatch.setattr(B, "decide", boom)
@@ -888,3 +888,106 @@ def test_block_hook_from_hooks_json(tmp_path):
     r = _sh_hook(KIT, home, shell, _bash_payload("examplectl stop-all", home))
     assert r.returncode == 0 and b"PLANTED" not in r.stdout
     assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ---------- 0.10.6 — grown.py를 쓰는 명령을 묻고, 자란 것의 자리를 지킨다 ----------
+
+GROWN_REASON = "grown.py <쓰는 명령>"
+
+
+def _grown_cmd(sub, tail=" --name example-notes"):
+    return "python3 -B /x/grown.py " + sub + tail
+
+
+@pytest.mark.parametrize("sub", ["put", "fetch", "make", "row", "drop", "on", "zzz"])
+def test_grown_asks(tmp_path, sub):
+    home = make_home(tmp_path)
+    hso = verdict_of(run_hook(home, _grown_cmd(sub)))
+    assert hso["permissionDecision"] == "ask"
+    assert GROWN_REASON in hso["permissionDecisionReason"] and hso["permissionDecisionReason"].endswith(B.ASK_TAIL)
+
+
+@pytest.mark.parametrize("cmd", ["python3 -B /x/grown.py list", "python3 -B /x/grown.py check --from /x"])
+def test_grown_read_only_passes(tmp_path, cmd):
+    r = run_hook(make_home(tmp_path), cmd)
+    assert (r.returncode, r.stdout) == (0, b"")
+
+
+def test_grown_no_args_passes(tmp_path):
+    r = run_hook(make_home(tmp_path), "python3 /x/grown.py")
+    assert (r.returncode, r.stdout) == (0, b"")
+
+
+def test_grown_list_with_make_word(tmp_path):
+    r = run_hook(make_home(tmp_path), "python3 /x/grown.py list --project /x/make")
+    assert (r.returncode, r.stdout) == (0, b"")
+
+
+def test_grown_flag_next_asks(tmp_path):
+    hso = verdict_of(run_hook(make_home(tmp_path), "python3 /x/grown.py --help"))
+    assert hso["permissionDecision"] == "ask" and GROWN_REASON in hso["permissionDecisionReason"]
+
+
+def test_grown_quoted(tmp_path):
+    hso = verdict_of(run_hook(make_home(tmp_path), 'python3 "/x/grown.py" put'))
+    assert hso["permissionDecision"] == "ask"
+
+
+def test_grown_in_chain(tmp_path):
+    hso = verdict_of(run_hook(make_home(tmp_path), "true && python3 grown.py row --at x"))
+    assert hso["permissionDecision"] == "ask" and GROWN_REASON in hso["permissionDecisionReason"]
+
+
+def test_grown_auto_mode_denies(tmp_path):
+    hso = verdict_of(run_hook(make_home(tmp_path), _grown_cmd("put"), mode="auto"))
+    assert hso["permissionDecision"] == "deny"
+    assert hso["permissionDecisionReason"].endswith(B.ASK_DENIED_TAIL % "auto")
+
+
+def test_grown_skill_shell_denies(tmp_path):
+    home = make_home(tmp_path)
+    raw = json.dumps(_skill_payload(_grown_cmd("put"))).encode("utf-8")
+    hso = verdict_of(run_hook(home, None, raw=raw))
+    assert hso["permissionDecision"] == "deny" and hso["permissionDecisionReason"].endswith(B.ASK_SKILL_TAIL)
+
+
+def test_grown_block_line_wins(tmp_path):
+    home = make_home(tmp_path)
+    write_list(home, L1 + "\n")
+    hso = verdict_of(run_hook(home, XC + " && " + _grown_cmd("put")))
+    assert hso["permissionDecision"] == "deny"
+    assert "`" + XC + "`" in hso["permissionDecisionReason"] and GROWN_REASON not in hso["permissionDecisionReason"]
+
+
+def test_decide_default_no_grown():
+    cmd = "python3 -B /x/grown.py put"
+    assert B.decide(B.builtin_lines(), cmd) is None
+    assert B.decide(B.builtin_lines(), cmd, grown=True) is B.GROWN_LINE
+
+
+@pytest.mark.parametrize("rel", ["tools/tools.md", "shelf/found/example-notes/skills/example-notes/SKILL.md", "incoming/x/SKILL.md"])
+def test_files_grown_places_denied(tmp_path, rel):
+    home = make_home(tmp_path)
+    hso = verdict_of(run_hook(home, None, files={"file_path": "~/.devkit-grow/" + rel}))
+    assert hso["permissionDecision"] == "deny"
+    assert "`~/.devkit-grow/%s`는 자란 것의 자리다" % rel in hso["permissionDecisionReason"]
+    assert str(home) not in hso["permissionDecisionReason"]
+
+
+def test_files_results_still_allowed(tmp_path):
+    r = run_hook(make_home(tmp_path), None, files={"file_path": "~/.devkit-grow/results/results.md"})
+    assert (r.returncode, r.stdout) == (0, b"")
+
+
+def test_files_grow_root_file_allowed(tmp_path):
+    r = run_hook(make_home(tmp_path), None, files={"file_path": "~/.devkit-grow/copy.note"})
+    assert (r.returncode, r.stdout) == (0, b"")
+
+
+def test_grown_place_casefold(tmp_path):
+    home = str(make_home(tmp_path))
+    upper = os.path.join(os.path.realpath(home), ".devkit-grow", "TOOLS", "tools.md")
+    assert B.grown_place(upper, home, platform="darwin") is True
+    assert B.grown_place(upper, home, platform="linux") is False
+    plain = os.path.join(os.path.realpath(home), ".devkit-grow", "tools", "tools.md")
+    assert B.grown_place(plain, home, platform="linux") is True

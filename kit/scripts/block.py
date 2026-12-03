@@ -356,7 +356,7 @@ LIT = re.compile(r"[^*?\[\]]+")
 class TooBig(Exception): pass           # B1 — 시간 안에 다 볼 수 없는 명령(고장)
 def needles(words, exe):                # B1 — 맞으려면 토큰 글 어딘가에 꼭 있어야 하는 글자 토막. `.exe` 토큰이 있으면 첫 낱말은 뺀다(소문자로 견주므로)
     return [s for w in (words[1:] if exe else words) if "[" not in w for s in LIT.findall(w)]
-def decide(lines, command):             # 6단계 — 막음이 묻기를 이긴다 · 같은 무게면 앞 줄(내장 줄이 앞)
+def decide(lines, command, grown=False):   # 6단계 — 막음이 묻기를 이긴다 · 같은 무게면 앞 줄(내장 줄이 앞)
     units, raws, looses = [], [], []
     collect(command, 0, units, raws, looses)
     looses += [[x for x in RAW_SPLIT.split(r) if x] for r in raws]
@@ -367,6 +367,9 @@ def decide(lines, command):             # 6단계 — 막음이 묻기를 이긴
     if len(cands) * sum(len(r) for r in every) > MAX_WORK:
         raise TooBig()
     hits = [ln for ln in cands if any(unit_hit(n, r, ln.words) for n, r in units) or any(any_hit(r, ln.words) for r in looses)]
+    if grown and grown_hit(every):      # grown.py를 쓰는 명령 — 내장 줄 바로 뒤, 사용자 줄 앞
+        n = sum(1 for ln in hits if ln.builtin)
+        hits = hits[:n] + [GROWN_LINE] + hits[n:]
     return next((ln for ln in hits if ln.weight == "막음"), hits[0] if hits else None)
 
 
@@ -483,6 +486,19 @@ def builtin_lines():
     return tuple(Line(5, "묻기", tuple(form.split()), why, "", True) for form, why in BUILTINS)
 
 
+GROWN_LINE = Line(5, "묻기", ("grown.py", "<쓰는 명령>"), "지시가 되는 글을 받거나 더한다 — 사람이 본다", "", True)
+GROWN_READ = ("list", "check")
+
+
+def grown_hit(every):
+    """`grown.py` 다음 낱말이 있고 읽기 명령(list · check)이 아니면 참 — 낱말 없이 부르는 것은 안내만 찍는다."""
+    for r in every:
+        for k, t in enumerate(r):
+            if name_of(t).lower() == "grown.py" and k + 1 < len(r) and r[k + 1] not in GROWN_READ:
+                return True
+    return False
+
+
 # ---------- 찍기 ----------
 
 def verdict(line, mode, skill=False):
@@ -527,6 +543,19 @@ def guarded(real, home, platform=None):
     return real == marker or real == folder or real.startswith(folder + os.sep)
 
 
+GROWN_PARTS = ("tools", "shelf", "incoming")
+GROWN_DENY = "`%s`는 자란 것의 자리다 — 적는 길은 `grown.py`다"
+
+
+def grown_place(real, home, platform=None):
+    """풀린 길 real이 자란 것의 자리(tools · shelf · incoming 폴더와 그 아래)인가. results · 홈 바로 아래 파일은 아니다."""
+    plat = sys.platform if platform is None else platform
+    folders = [os.path.realpath(os.path.join(home, LIST_PARTS[0], p)) for p in GROWN_PARTS]
+    if plat in ("darwin", "win32"):
+        real, folders = real.casefold(), [f.casefold() for f in folders]
+    return any(real == f or real.startswith(f + os.sep) for f in folders)
+
+
 def files_main(data, env):
     """파일 방식의 종료 코드(늘 0). 막는 자리면 deny 한 줄을 찍는다."""
     if not isinstance(data, dict):
@@ -548,11 +577,13 @@ def files_main(data, env):
         cwd = data.get("cwd")
         path = os.path.join(cwd if isinstance(cwd, str) and cwd != "" else os.getcwd(), path)
     real = os.path.realpath(path)
-    if not guarded(real, home):
+    g = guarded(real, home)
+    if not g and not grown_place(real, home):
         return 0
     rhome = os.path.realpath(home)
-    shown = "~" + real[len(rhome):].replace(os.sep, "/") if real.startswith(rhome) else "~/" + LIST_PARTS[0] + "/" + LIST_PARTS[1]
-    _out(answer("deny", FILES_DENY % shown))
+    fall = "~/" + LIST_PARTS[0] + ("/" + LIST_PARTS[1] if g else "")
+    shown = "~" + real[len(rhome):].replace(os.sep, "/") if real.startswith(rhome) else fall
+    _out(answer("deny", (FILES_DENY if g else GROWN_DENY) % shown))
     return 0
 
 
@@ -588,7 +619,7 @@ def _main_shell():
     if state == "bad":
         return fail("막을 목록 " + got, FIX_LIST)
     try:
-        hit = decide(builtin_lines() + got, command)
+        hit = decide(builtin_lines() + got, command, grown=True)
     except TooBig:
         return fail("명령이 너무 커서 다 보지 못함", FIX_BIG)
     if hit is None:
