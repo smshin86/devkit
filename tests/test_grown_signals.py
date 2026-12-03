@@ -666,3 +666,68 @@ def test_look_tools_none_count(G, tmp_path):
     rc, out, _ = results_run(tmp_path, w, "look", "--kind", "글")
     lines = out.splitlines()
     assert "도구 없이 0건" in lines and lines.index("도구 없이 0건") == len(lines) - 2
+
+
+# ---------- 선반 스킬의 `<이름>:<이름>` 도구 칸은 `<이름>`으로 접어 읽는다(판정 AG ②) ----------
+
+DOUBLE = NOTES + ":" + NOTES
+
+
+def test_fold_tool_cell_shapes(G):
+    cells = (NOTES, "조사", "2", DOUBLE, "덕", "-")
+    assert G._fold_tool_cell(cells) == (NOTES, "조사", "2", NOTES, "덕", "-")
+    for tool in ("made:" + NOTES, NOTES + ":" + OTHER, DOUBLE + ":" + NOTES, NOTES, "없음", ":", NOTES + ":", ":" + NOTES):
+        same = (NOTES, "조사", "2", tool, "덕", "-")
+        assert G._fold_tool_cell(same) == same, tool
+
+
+def double_world(tmp_path, tool=DOUBLE, words=("덕", "같음", "덕")):
+    lines = [rline(before(5 - i), "글", "2", tool, words[i % len(words)]) for i in range(len(words))]
+    return make_world(tmp_path, lines, rows=[rwline("줄 2", NOTES, "시험 중", before(6))])
+
+
+def test_double_tool_cases_count_for_full(G, tmp_path):
+    assert listed(G, double_world(tmp_path / "a")) == [full_text()]
+    # 접히지 않는 꼴은 세지 않는다
+    for i, tool in enumerate(("made:" + NOTES, NOTES + ":" + OTHER, DOUBLE + ":" + NOTES)):
+        assert listed(G, double_world(tmp_path / ("n%d" % i), tool)) == [], tool
+
+
+def test_double_tool_answer_prints_full(G, tmp_path):
+    lines = [rline(before(5), "조사", "2", DOUBLE, "덕"), rline(before(4), "조사", "2", DOUBLE, "같음"), rline(before(2), "조사", "2", DOUBLE, "답 없음")]
+    w = make_world(tmp_path, lines, rows=[rwline("줄 2", NOTES, "시험 중", before(8))])
+    rc, out, _ = results_run(tmp_path, w, "answer", "--at", before(2), "--word", "덕", now=NOW)
+    assert rc == 0, out
+    assert out.splitlines()[1:] == [full_text()]
+    assert out.splitlines()[0] == "적었습니다: - %s | 조사 | 2 | %s | 덕 | -" % (before(2), DOUBLE)       # 결과 줄 파일의 글자는 그대로다
+
+
+# ---------- list: 내려 둔 열쇠의 앞선 `그대로`는 보이지 않는다(판정 AI) ----------
+
+def test_list_rows_keep_before_retired_hidden(G, tmp_path):
+    w = make_world(tmp_path / "a", rows=[rwline("줄 2", NOTES, "씀", before(9)), rwline("줄 2", NOTES, "그대로", before(5)),
+                                         rwline("줄 2", NOTES, "내려 둠", before(2))])
+    assert listed_rows(G, w) == []
+    # 같은 시각이면 파일에서 뒤에 적힌 쪽이 이긴다
+    w = make_world(tmp_path / "b", rows=[rwline("줄 2", NOTES, "씀", before(9)), rwline("줄 2", NOTES, "그대로", before(2)),
+                                         rwline("줄 2", NOTES, "내려 둠", before(2))])
+    assert listed_rows(G, w) == []
+    w = make_world(tmp_path / "c", rows=[rwline("줄 2", NOTES, "씀", before(9)), rwline("줄 2", NOTES, "내려 둠", before(2)),
+                                         rwline("줄 2", NOTES, "그대로", before(2))])
+    assert listed_rows(G, w) == ["줄 2 | %s | 그대로 | -" % NOTES]
+
+
+def test_list_rows_keep_after_retired_or_alone_shown(G, tmp_path):
+    w = make_world(tmp_path / "a", rows=[rwline("줄 2", NOTES, "내려 둠", before(9)), rwline("줄 2", NOTES, "그대로", before(2))])
+    assert listed_rows(G, w) == ["줄 2 | %s | 그대로 | -" % NOTES]
+    w = make_world(tmp_path / "b", rows=[rwline("줄 2", NOTES, "그대로", before(2))])               # 상태 줄 없는 그대로
+    assert listed_rows(G, w) == ["줄 2 | %s | 그대로 | -" % NOTES]
+    w = make_world(tmp_path / "c", rows=[rwline("줄 2", NOTES, "그대로", before(5)), rwline("줄 2", NOTES, "씀", before(2))])
+    assert listed_rows(G, w) == ["줄 2 | %s | 그대로 | -" % NOTES, "줄 2 | %s | 씀 | -" % NOTES]      # 살아 있는 줄 곁의 그대로
+
+
+def test_list_rows_keep_hidden_only_for_its_own_key(G, tmp_path):
+    w = make_world(tmp_path, rows=[rwline("줄 2", NOTES, "씀", before(9)), rwline("줄 2", NOTES, "그대로", before(5)),
+                                   rwline("줄 2", NOTES, "내려 둠", before(2)), rwline("줄 3", NOTES, "그대로", before(4)),
+                                   rwline("줄 2", OTHER, "그대로", before(4))])
+    assert listed_rows(G, w) == ["줄 2 | %s | 그대로 | -" % OTHER, "줄 3 | %s | 그대로 | -" % NOTES]

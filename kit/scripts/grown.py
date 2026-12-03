@@ -1370,10 +1370,19 @@ def _usable(kit, t_items):
     return names
 
 
+def _fold_tool_cell(cells):
+    """결과 건(6칸)의 도구 칸이 `<이름>:<이름>`(콜론이 꼭 하나 · 앞뒤가 같고 비지 않음)이면 `<이름>`으로 접은 칸 — 읽을 때만 접고 파일의 글은 두지 않는다.
+    대화 머리가 「Skill `<이름>:<이름>`」으로 보여서 그대로 옮겨 적은 칸이다. `made:<이름>` · 앞뒤가 다른 꼴 · 콜론이 둘 이상인 꼴은 그대로."""
+    parts = cells[3].split(":")
+    if len(parts) == 2 and parts[0] != "" and parts[0] == parts[1]:
+        return tuple(cells[:3]) + (parts[0],) + tuple(cells[4:])
+    return cells
+
+
 def _read_cases(home):
     res = _results()
     cells_list, _bad, _cut = res.read_lines(home)
-    return res.fold(cells_list)
+    return [_fold_tool_cell(c) for c in res.fold(cells_list)]
 
 
 def result_signals(cmd, home, cells, now, kit):
@@ -1381,6 +1390,7 @@ def result_signals(cmd, home, cells, now, kit):
     if cmd not in ("add", "answer") or not now:
         return []
     cases = _read_cases(home)
+    cells = _fold_tool_cell(cells)
     if cmd == "add":
         return [t for _k, t in signals(cases, [], [], now, None, ("make",), focus={"case": cells, "exact": True})]
     kit = kit or _kit()
@@ -1549,6 +1559,13 @@ def _show(p, home):
 
 
 RE_PLAIN_PATH = re.compile(r"[\w@%+=:,./-]+")
+
+
+def _shell_word(text):
+    """명령 줄에 싣는 값 하나 — 빈칸이나 셸이 달리 읽는 글자가 없으면 그대로 · 있으면 작은따옴표로 싼다(`_path_arg`와 같은 규칙)."""
+    if text != "" and RE_PLAIN_PATH.fullmatch(text) is not None:
+        return text
+    return "'" + text.replace("'", "'\\''") + "'"
 
 
 def _path_arg(path, home, placeholder):
@@ -1786,7 +1803,7 @@ def _fetch_cmd(opts, pos, home, env, cwd, git, base_url):
     out.append("- 넘을 선: " + ("못 넘음 — " + " · ".join(why) if why else "넘음"))
     out.append("- 풀어 둔 자리: %s/incoming/%s-%s/" % (SHOWN, skill, commit[:12]))
     out.append("- put에 넘길 인자: grown.py put --name %s --source %s --dir %s --commit %s --sha %s --installs <깔린 횟수> --project <프로젝트 폴더>"
-               % (skill, source, folder, commit, sha))
+               % (skill, source, _shell_word(folder), commit, sha))
     return _emit("fetch", 0, "됨", out)
 
 
@@ -2286,6 +2303,8 @@ def _list_cmd(opts, home, env, cwd, now=None, kit=None):
         items, bad = read_list(Path(home).joinpath(*ROWS_PARTS))
         bad_lines += ["rows.md %d번째 줄" % n for n in bad]
         keeps = latest([(n, c) for n, c in items if c[3] == "그대로"], lambda c: (c[1], c[2]))
+        newest = latest(items, lambda c: (c[1], c[2]))                      # 열쇠마다 가장 새 줄(그대로 포함)
+        keeps = dict((k, c) for k, c in keeps.items() if newest[k][3] != "내려 둠")      # 내려 둔 뒤로 더 새 그대로가 없으면 앞선 그대로는 접는다
         shown = [c for c in row_state(items).values() if c[3] in LIVE] + list(keeps.values())      # 살아 있는 줄 + 열쇠마다 최신 그대로
         if shown:
             for c in sorted(shown, key=lambda c: (c[0], c[1], c[2])):

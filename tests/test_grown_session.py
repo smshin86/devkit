@@ -474,3 +474,15 @@ def test_session_main_with_args_still_usage(tmp_path):
     p = subprocess.run([sys.executable, "-B", str(GROWN), "nope"], env=w["env"], cwd=str(w["proj"]), stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=60)
     assert p.returncode == 2 and p.stdout.decode("utf-8").startswith("grown nope: 거절")
+
+
+def test_session_double_tool_cases_count_for_full(tmp_path):
+    w = world(tmp_path)
+    add_tool(w)
+    enable(w)
+    add_row(w, NAME, "줄 2", "시험 중", when="2026-10-01 09:00:00Z")
+    put_results(w, [rline(d, NAME + ":" + NAME, w_, "2", "고치기") for d, w_ in ((1, "덕"), (2, "같음"), (3, "덕"))])
+    rc, out = session(w)
+    assert rc == 0
+    assert out == want("- 2번 줄 — 시험 중(세 건을 본다): %s 를 먼저 쓴다" % call(NAME),
+                       "시험이 찼다: 2번 줄 · %s — 다음 끝 보고에서 바꿀지 · 내려 둘지 묻는다" % NAME)

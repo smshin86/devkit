@@ -1,6 +1,7 @@
 """grown.py fetch · 넘을 선 · 받아서 돌리는 줄 시험. 원본은 tmp_path 아래의 시험용 git 저장소(file://)뿐이다 — 망 · 진짜 홈에 닿지 않는다."""
 import json
 import os
+import shlex
 import stat
 import sys
 import time
@@ -592,3 +593,27 @@ def test_fetch_front_clean_hooks_none_and_present(G, tmp_path):
     lines = out.splitlines()
     assert "- 머리말의 hooks 칸: 있음" in lines and "- 글만: 아니오" in lines
     assert not [l for l in lines if "줄을 가르는 글자" in l]
+
+
+# ---------- `put에 넘길 인자` 줄의 `--dir` 값은 셸이 가르는 대로 한 덩이다(판정 AH) ----------
+
+@pytest.mark.parametrize("folder, shown", [
+    ("skills/example notes", "'skills/example notes'"),
+    ("skills/it's here", "'skills/it'\\''s here'"),
+    ("skills/a&b", "'skills/a&b'"),
+    ("skills/$x;y", "'skills/$x;y'"),
+    ("skills/(z)*", "'skills/(z)*'"),
+    ("skills/example-notes_v1.2", "skills/example-notes_v1.2"),      # 안전한 글자뿐이면 따옴표 없이 그대로
+])
+def test_fetch_put_args_dir_stays_one_chunk(G, tmp_path, folder, shown):
+    w = world(tmp_path)
+    base, commit = origin(tmp_path, SOURCE, {folder + "/SKILL.md": SKILL_MD})
+    rc, out = run(G, fetch_argv(dir=folder), w, base_url=base)
+    assert rc == 0, out
+    last = out.splitlines()[-1]
+    assert last.startswith("- put에 넘길 인자: ")
+    assert " --dir %s --commit " % shown in last
+    got = shlex.split(last[len("- put에 넘길 인자: "):])
+    assert got[got.index("--dir") + 1] == folder
+    assert got[got.index("--name") + 1] == "example-notes" and got[got.index("--commit") + 1] == commit
+    assert "- 폴더: " + folder in out.splitlines()                      # 사람이 읽는 「폴더」 줄은 그대로다
