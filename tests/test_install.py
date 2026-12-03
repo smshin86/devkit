@@ -857,7 +857,7 @@ def test_readme_block_section():
     body = "\n".join(sec)
     for w in ("~/.devkit-grow/block/block.md", "examplectl stop-all", "끄는 스위치는 없다", "모든 셸 명령이 막힌다", "2.1.295", "2.1.314",
               "bubblewrap", "doctor.py block add", "doctor.py fence", "! <고치는 명령>", "/plugin", "claude plugin disable", "보지 못했다",
-              "seccomp", "못 막는 꼴", "해 없는 명령"):
+              "seccomp", "못 막는 꼴", "해 없는 명령", "2.1.332", "스킬이 실릴 때"):
         assert w in body, w
     assert len([x for x in sec if x.startswith("  - ")]) == 8
     for w in ("막아 준다", "Read(./.env)", ".env*", "지켜보지 않는 실행", "BED_WORDS", "bed_words"):

@@ -254,7 +254,7 @@ def test_session_start_is_python38():
 
 def test_hooks_json():
     raw = (KIT / "hooks/hooks.json").read_text(encoding="utf-8"); data = json.loads(raw)
-    assert list(data) == ["hooks"] and list(data["hooks"]) == ["SessionStart", "PreToolUse", "PostToolUse", "Stop"]
+    assert list(data) == ["hooks"] and list(data["hooks"]) == ["SessionStart", "PreToolUse", "PreSkillShellCommand", "PostToolUse", "Stop"]
     (group,) = data["hooks"]["SessionStart"]; assert "matcher" not in group
     (hook, conduct) = group["hooks"]
     assert hook == HOOK and conduct == CONDUCT_HOOK
@@ -262,6 +262,7 @@ def test_hooks_json():
     (guard,) = pre["hooks"]; assert guard == GUARD_HOOK
     assert block == {"matcher": "Bash", "hooks": [BLOCK_HOOK]}
     assert files == {"matcher": "Edit|Write|NotebookEdit|MultiEdit", "hooks": [FILES_HOOK]}
+    assert data["hooks"]["PreSkillShellCommand"] == [{"matcher": "Bash", "hooks": [BLOCK_HOOK]}]
     (post,) = data["hooks"]["PostToolUse"]; assert set(post) == {"matcher", "hooks"} and post["matcher"] == "Bash|Read|Grep|Edit|Write|REPL"
     (mask,) = post["hooks"]; assert mask == MASK_HOOK
     (stop,) = data["hooks"]["Stop"]; assert set(stop) == {"hooks"}

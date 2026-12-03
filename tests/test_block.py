@@ -794,6 +794,68 @@ def test_hooks_json_block_entry():
     assert raw.count("commandWindows") == 2
 
 
+def _skill_payload(command, mode="default"):
+    return {"hook_event_name": "PreSkillShellCommand", "tool_name": "Bash", "tool_input": {"command": command},
+            "command_name": "hook-test", "command_source": "project", "invoked_by": "user", "permission_mode": mode}
+
+
+def _skill_run(home, command, mode="default"):
+    return run_hook(home, None, raw=json.dumps(_skill_payload(command, mode)).encode("utf-8"))
+
+
+def test_hooks_json_skill_shell_entry():
+    data = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]
+    assert list(data).index("PreSkillShellCommand") == list(data).index("PreToolUse") + 1
+    assert data["PreSkillShellCommand"] == [BLOCK_ENTRY]
+    assert "commandWindows" not in json.dumps(data["PreSkillShellCommand"])
+
+
+def test_skill_shell_deny_line_same_as_pretooluse(tmp_path):
+    home = make_home(tmp_path)
+    write_list(home, L1 + "\n")
+    a = verdict_of(_skill_run(home, XC))
+    b = verdict_of(run_hook(home, XC))
+    assert a["permissionDecision"] == "deny" and a == b
+
+
+@pytest.mark.parametrize("cmd", [XC.replace("stop-all", "push"), "touch ~/.devkit-guard-off"])
+@pytest.mark.parametrize("mode", ["default", "bypassPermissions", None])
+def test_skill_shell_ask_line_is_denied(tmp_path, cmd, mode):
+    home = make_home(tmp_path)
+    write_list(home, L3 + "\n")
+    got = verdict_of(_skill_run(home, cmd, mode))
+    assert got["permissionDecision"] == "deny" and got["hookEventName"] == "PreToolUse"
+    assert got["permissionDecisionReason"].endswith(B.ASK_SKILL_TAIL)
+    assert verdict_of(run_hook(home, cmd, mode))["permissionDecision"] == "ask"
+
+
+def test_skill_shell_no_match_silent(tmp_path):
+    home = make_home(tmp_path)
+    write_list(home, L1 + "\n")
+    r = _skill_run(home, "ls -la")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+
+
+def test_skill_shell_broken_list_blocks(tmp_path):
+    home = make_home(tmp_path)
+    write_list(home, "not a line\n")
+    r = _skill_run(home, "ls -la")
+    assert r.returncode == 2 and r.stdout == b""
+
+
+def test_skill_shell_other_event_name_unchanged(tmp_path):
+    home = make_home(tmp_path)
+    write_list(home, L3 + "\n")
+    payload = _skill_payload("touch ~/.devkit-guard-off")
+    for name in ("PreToolUse", "Other", None):
+        if name is None:
+            del payload["hook_event_name"]
+        else:
+            payload["hook_event_name"] = name
+        got = verdict_of(run_hook(home, None, raw=json.dumps(payload).encode("utf-8")))
+        assert got["permissionDecision"] == "ask"
+
+
 def _sh_hook(root, home, entry, payload):
     cmd = entry["hooks"][0]["command"]
     return subprocess.run(["sh", "-c", cmd], input=json.dumps(payload).encode("utf-8"), cwd=str(home),

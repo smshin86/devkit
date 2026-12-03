@@ -43,6 +43,7 @@ HEAD = "막을 목록의 줄: `%s` — 까닭: `%s` (본 날 `%s`)"
 BUILTIN_HEAD = "devkit 내장 줄: `%s` — 까닭: `%s`"
 DENY_TAIL = "이 줄은 대화 안에서 풀 수 없다. 돌려 치지 말고 다른 길을 찾거나 사용자에게 알린다"; ASK_TAIL = "사용자가 허락하면 돈다"
 ASK_DENIED_TAIL = "사용자가 허락하면 도는 줄이지만 지금 권한 방식(%s)에서는 물을 수 없어 거부한다. 돌려 치지 말고 사용자에게 알린다"
+ASK_SKILL_TAIL = "사용자가 허락하면 도는 줄이지만 스킬이 실릴 때 도는 명령에는 물을 수 없어 거부한다. 돌려 치지 말고 사용자에게 알린다"
 UNLOCK = ("푸는 길(사람만): 제 터미널에서 막을 목록을 고친다 · 터미널에 못 닿으면 이 대화의 입력줄에 사람이 직접 `! <고치는 명령>`을 친다"
           "(사람이 친 `!` 명령은 이 훅을 거치지 않는다) · 그래도 안 되면 `/plugin`의 Installed에서 devkit을 끈다")
 FAIL = "막을 목록의 훅이 고장이다(%s) — 고장이면 통과가 아니라 막힘이다. 사용자에게 알린다: %s. " + UNLOCK
@@ -484,12 +485,14 @@ def builtin_lines():
 
 # ---------- 찍기 ----------
 
-def verdict(line, mode):
-    """(결정, 까닭 글)."""
+def verdict(line, mode, skill=False):
+    """(결정, 까닭 글). skill: 스킬이 실릴 때 도는 명령(PreSkillShellCommand) — 사람에게 물을 수 없다."""
     form = " ".join(line.words)
     head = BUILTIN_HEAD % (form, line.reason) if line.builtin else HEAD % (form, line.reason, line.seen)
     if line.weight == "막음":
         return ("deny", head + ". " + DENY_TAIL)
+    if skill:
+        return ("deny", head + ". " + ASK_SKILL_TAIL)
     if mode is None or mode in ASK_MODES:
         return ("ask", head + ". " + ASK_TAIL)
     m = mode if mode in ("auto", "dontAsk") else "알 수 없음"
@@ -590,7 +593,7 @@ def _main_shell():
         return fail("명령이 너무 커서 다 보지 못함", FIX_BIG)
     if hit is None:
         return 0
-    decision, reason = verdict(hit, mode)
+    decision, reason = verdict(hit, mode, data.get("hook_event_name") == "PreSkillShellCommand")
     _out(answer(decision, reason))
     return 0
 
