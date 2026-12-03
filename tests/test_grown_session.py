@@ -353,6 +353,62 @@ def test_session_no_results_read_when_nothing_grown(tmp_path):
     assert session(w) == (0, "")                                   # 자란 줄도 도구 줄도 없으면 결과 줄도 읽지 않고 끝
 
 
+# ---------- 판정 Y · Z — 그대로 줄은 상태를 바꾸지 않는다 · review2는 받는 이름만 ----------
+
+def pack_id(use):
+    tools = json.loads((KIT / "tools.json").read_text(encoding="utf-8"))["tools"]
+    ids = [t["id"] for t in tools if t.get("use") is use]
+    assert ids
+    return ids[0]
+
+
+def test_session_use_line_stays_after_keep(tmp_path):
+    w = world(tmp_path)
+    add_tool(w)
+    enable(w)
+    add_row(w, NAME, "줄 3", "씀", when="2026-11-20 09:00:00Z")
+    add_row(w, NAME, "줄 3", "그대로", when="2026-12-01 09:00:00Z")
+    put_results(w, [rline(d, word="같음") for d in (1, 2, 3)])
+    rc, out = session(w)
+    assert rc == 0
+    assert out == want("- 3번 줄 — %s 를 먼저 쓴다" % call(NAME))              # 줄은 남고 review2만 꺼진다
+
+
+def test_session_trial_and_full_stay_after_keep(tmp_path):
+    w = world(tmp_path)
+    add_tool(w)
+    enable(w)
+    add_row(w, NAME, "줄 4", "시험 중", when="2026-10-01 09:00:00Z")
+    add_row(w, NAME, "줄 4", "그대로", when="2026-12-01 09:00:00Z")
+    put_results(w, [rline(d, NAME, "덕", "4", "고치기") for d in (1, 2, 3)])
+    rc, out = session(w)
+    assert rc == 0
+    assert out == want("- 4번 줄 — 시험 중(세 건을 본다): %s 를 먼저 쓴다" % call(NAME),
+                       "시험이 찼다: 4번 줄 · %s — 다음 끝 보고에서 바꿀지 · 내려 둘지 묻는다" % NAME)
+
+
+def test_session_retired_then_keep_not_revived(tmp_path):
+    w = world(tmp_path)
+    add_tool(w)
+    enable(w)
+    add_row(w, NAME, "줄 2", "씀", when="2026-11-01 09:00:00Z")
+    add_row(w, NAME, "줄 2", "내려 둠", when="2026-11-10 09:00:00Z")
+    add_row(w, NAME, "줄 2", "그대로", when="2026-12-01 09:00:00Z")
+    assert session(w) == (0, "")
+
+
+def test_session_review2_only_usable_names(tmp_path):
+    w = world(tmp_path)
+    add_tool(w)
+
+    def same(tool, row):
+        return [rline(d, tool, "같음", row) for d in (1, 2, 3)]
+    put_results(w, same("Example.Tool", "3") + same(pack_id(False), "4") + same("example-ghost", "3") + same(NAME, "2"))
+    rc, out = session(w)
+    assert rc == 0
+    assert out == want("다시 볼 때: 2번 줄 · %s(「같음」이 세 번 이어졌다) — 그 줄의 일이 오면 devkit:seek" % NAME)
+
+
 # ---------- 크기 ----------
 
 def test_session_over_2000(tmp_path):

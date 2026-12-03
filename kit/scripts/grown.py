@@ -273,6 +273,13 @@ def latest(items, key):
     return dict((k, v[1]) for k, v in best.items())
 
 
+def row_state(items):
+    """자란 줄(rows.md)을 접는 하나뿐인 길 — (자리, 도구)마다 `그대로`를 뺀 가장 새 줄. {(자리, 도구): 칸 tuple}.
+
+    `그대로` 줄은 상태를 바꾸지 않는다(살아 있는 줄을 지우지 않는다) — 시각 표시로만 쓴다."""
+    return latest([(n, c) for n, c in items if c[3] != "그대로"], lambda c: (c[1], c[2]))
+
+
 def _mkdir_private(p):
     """없으면 0700으로 만든다. 이미 있으면 그대로(심볼릭 링크면 GrownError)."""
     if os.path.islink(p):
@@ -1253,14 +1260,20 @@ def signal_items(cases, rows, tools, now, known, which, usable=None, focus=None)
     row_times = {}
     for _n, r in rows:
         row_times.setdefault((r[1], r[2]), []).append(r[0])
-    rows_latest = latest(rows, lambda c: (c[1], c[2]))
+    rows_latest = row_state(rows)
     now_dt = _tm(now) if now else datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
     def later_row(place, tool, t):
         return any(x > t for x in row_times.get((place, tool), ()))
 
+    answered_by = {}                             # (자리, 도구) → 답한 건(시각 차례) — 한 번만 묶는다
+    for p, lst in by_place.items():
+        for x in lst:
+            if x[4] != NO_ANSWER:
+                answered_by.setdefault((p, x[3]), []).append(x)
+
     def answered(place, tool):
-        return [x for x in by_place.get(place, ()) if x[3] == tool and x[4] != NO_ANSWER]
+        return answered_by.get((place, tool), ())
 
     found = []                                   # (갈래 순, 자리 순, 도구, 글, 자리)
 
@@ -1276,8 +1289,9 @@ def signal_items(cases, rows, tools, now, known, which, usable=None, focus=None)
                 add("full", at, tool, "시험이 찼다: %s · %s — 시험 중 줄 뒤에 답한 건이 세 건이다. 새 도구와 옛 도구의 한마디를 나란히 보이고 바꿀지 · 내려 둘지 묻는다"
                     % (place_text(at), _mask(tool, known)))
     if "raise" in which:
-        pairs = set((p, x[3]) for p, lst in by_place.items() if p.startswith("종류 ") for x in lst if x[3] != NO_TOOL)
-        for place, tool in pairs:
+        for place, tool in list(answered_by):
+            if tool == NO_TOOL or not place.startswith("종류 "):
+                continue
             if fcase is not None and (place != fplace or tool != fcase[3] or fcase[4] != "덕"):
                 continue
             n = sum(1 for x in answered(place, tool) if x[4] == "덕")
@@ -1294,8 +1308,9 @@ def signal_items(cases, rows, tools, now, known, which, usable=None, focus=None)
                 add("review1", place, last[3], "다시 볼 때: %s · %s — 마지막 한마디가 「탓」이다. 이 줄에 걸리는 다음 일에서 `devkit:seek`으로 다른 도구를 찾아본다"
                     % (place_text(place), _mask(last[3], known)))
     if "review2" in which:
-        pairs = set((p, x[3]) for p, lst in by_place.items() for x in lst if x[3] != NO_TOOL)
-        for place, tool in pairs:
+        for place, tool in list(answered_by):
+            if tool == NO_TOOL or (usable is not None and tool not in usable):
+                continue
             if fcase is not None and (place != fplace or tool != fcase[3] or fcase[4] != "같음"):
                 continue
             ans = answered(place, tool)
@@ -1323,7 +1338,7 @@ def signal_items(cases, rows, tools, now, known, which, usable=None, focus=None)
                 continue
             place = place_of(c)
             span = datetime.timedelta(days=MAKE_DAYS)
-            win = [x for x in by_place.get(place, ()) if x[3] == NO_TOOL and x[0] <= c[0] and _tm(c[0]) - _tm(x[0]) <= span]
+            win = [x for x in by_place.get(place, ()) if x[3] == NO_TOOL and x[0] <= c[0] and now_dt - _tm(x[0]) <= span]
             if len(win) == 2:
                 add("make", place, NO_TOOL, "만들지 물을 때: %s — 도구 없이 한 건이 90일 안에 둘이다(앞 건: %s · 「%s」). 끝 보고의 한마디 물음 바로 뒤에 한 줄로 「스킬로 만들어 둘까요」를 묻는다"
                     % (place_text(place), win[0][0], win[0][5]))
@@ -1431,7 +1446,7 @@ def _doctor_state(home, cfg, project, now):
         now_dt = datetime.datetime.strptime(now, TIME_FORM)
     where = _project_arg(project, home)
     tools_latest = latest(t_items, lambda x: x[1])
-    rows_latest = latest(r_items, lambda x: (x[1], x[2]))
+    rows_latest = row_state(r_items)
     here = os.path.realpath(str(project))
     out_tools = []
     for name in sorted(tools_latest):
@@ -1899,7 +1914,7 @@ def _put_cmd(opts, pos, home, env, cwd, git, claude, base_url, now):
                 r_items, _b = read_list(rows_path)
             except GrownError:
                 r_items = []             # 읽지 못하면 상한을 셀 수 없다 — 적는 걸음이 막히면 종료 3으로 알린다
-            live = dict((k, c) for k, c in latest(r_items, lambda c: (c[1], c[2])).items() if c[3] in LIVE)
+            live = dict((k, c) for k, c in row_state(r_items).items() if c[3] in LIVE)
             if len(live) + (0 if (trial, name) in live else 1) > MAX_LIVE:
                 raise Refuse("살아 있는 자란 줄이 열 개다 — 내려 둘 줄을 먼저 고른다")
         cells = (when, name, "찾은 스킬", source, folder, commit, sha, installs_cell, license_at, "씀")
@@ -2172,7 +2187,7 @@ def _drop_cmd(opts, pos, home, env, cwd, claude, now):
         tool_cells_new = (when,) + tuple(last[1:9]) + ("내려 둠",)
         if not _line_ok(parse_tool_line, format_tool_line, tool_cells_new):
             raise Refuse("줄로 적을 수 없는 값이 있다")
-        for (at, tool), rc_ in sorted(latest(r_items, lambda c: (c[1], c[2])).items()):
+        for (at, tool), rc_ in sorted(row_state(r_items).items()):
             if tool == target and rc_[3] in LIVE:
                 cells = (when, at, tool, "내려 둠", "-")
                 if not _line_ok(parse_row_line, format_row_line, cells):
@@ -2219,7 +2234,7 @@ def _row_cmd(opts, home, now, kit):
         r_items, _b = read_list(Path(home).joinpath(*ROWS_PARTS))
     except GrownError as e:
         raise Stop(str(e))
-    r_latest = latest(r_items, lambda c: (c[1], c[2]))
+    r_latest = row_state(r_items)
     if tool not in _usable(kit or _kit(), t_items):
         if not (state == "내려 둠" and any(k[1] == tool and c[3] in LIVE for k, c in r_latest.items())):
             raise Refuse("목록에 없는 도구다")
@@ -2233,7 +2248,8 @@ def _row_cmd(opts, home, now, kit):
     new.append((when, at, tool, state, why))
     after = dict(r_latest)
     for c in new:
-        after[(c[1], c[2])] = c
+        if c[3] != "그대로":                                     # 그대로 줄은 상태를 바꾸지 않는다
+            after[(c[1], c[2])] = c
     live_before = sum(1 for c in r_latest.values() if c[3] in LIVE)
     live_after = sum(1 for c in after.values() if c[3] in LIVE)
     if live_after > MAX_LIVE and live_after > live_before:
@@ -2269,8 +2285,8 @@ def _list_cmd(opts, home, env, cwd, now=None, kit=None):
     try:
         items, bad = read_list(Path(home).joinpath(*ROWS_PARTS))
         bad_lines += ["rows.md %d번째 줄" % n for n in bad]
-        rows = latest(items, lambda c: (c[1], c[2]))
-        shown = [c for c in rows.values() if c[3] in LIVE or c[3] == "그대로"]
+        keeps = latest([(n, c) for n, c in items if c[3] == "그대로"], lambda c: (c[1], c[2]))
+        shown = [c for c in row_state(items).values() if c[3] in LIVE] + list(keeps.values())      # 살아 있는 줄 + 열쇠마다 최신 그대로
         if shown:
             for c in sorted(shown, key=lambda c: (c[0], c[1], c[2])):
                 out.append("- %s | %s | %s | %s" % (c[1], c[2], c[3], c[4]))
@@ -2382,6 +2398,7 @@ def _make_form_ok(opts, pos):
     return not pos and all(k in opts for k in ("--from", "--name", "--sha", "--where", "--project")) and opts["--where"] in ("project", "shelf")
 
 
+# 폴더를 `os.open`으로 열 수 없는 곳(Windows 같은 곳)에서는 `_remove_draft`가 "changed"로 돌아와 초안이 그대로 남는다 — 지우지 못해도 `make`는 끝까지 간다.
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 
@@ -2389,7 +2406,11 @@ def _prune_empty(dfd):
     """열린 폴더(fd) 아래의 빈 폴더를 아래에서부터 지우고, 이 폴더가 비었는지 돌려준다. 마디마다 `O_NOFOLLOW`로 열고 `dir_fd`로만 지운다."""
     import stat
     empty = True
-    for entry in os.listdir(dfd):
+    try:
+        entries = os.listdir(dfd)
+    except OSError:
+        return False                              # 읽지 못한 폴더는 빈 것으로 치지 않는다 — 지우지 않고 남긴다
+    for entry in entries:
         try:
             mode = os.stat(entry, dir_fd=dfd, follow_symlinks=False).st_mode
         except OSError:
@@ -2908,7 +2929,7 @@ def chunk(home, cfg, project, now, kit):
     def shown(name, made):
         return "made:" + name if made else name
 
-    rows_latest = latest(r_items, lambda x: (x[1], x[2]))
+    rows_latest = row_state(r_items)
     live = sorted((rc for rc in rows_latest.values() if rc[3] in LIVE),
                   key=lambda rc: (_place_rank(rc[1]), 0 if rc[3] == "씀" else 1, rc[2]))
     lines = []
@@ -2931,7 +2952,7 @@ def chunk(home, cfg, project, now, kit):
     try:
         cases = _read_cases(home)
         known = _known(kit, t_items)
-        got = signal_items(cases, r_items, t_items, now, known, ("full", "review1", "review2"))
+        got = signal_items(cases, r_items, t_items, now, known, ("full", "review1", "review2"), usable=_usable(kit, t_items))
     except Exception:
         got = []                                    # 결과 줄을 못 읽으면 신호만 뺀다
     for kind, place, tool, _text in got:

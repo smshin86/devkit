@@ -213,9 +213,12 @@ def test_full_at_three(G, tmp_path):
 
 
 def test_full_off_when_resolved(G, tmp_path):
-    for i, state in enumerate(("씀", "내려 둠", "그대로")):
+    for i, state in enumerate(("씀", "내려 둠")):
         w = full_world(tmp_path / str(i), 3, extra_rows=[rwline("줄 2", NOTES, state, before(1))], words=("덕", "같음", "덕"))
         assert listed(G, w) == [], state
+    # `그대로` 줄은 시험 중 줄을 풀지 않는다(판정 Y) — 시험이 찬 채로 남는다
+    w = full_world(tmp_path / "keep", 3, extra_rows=[rwline("줄 2", NOTES, "그대로", before(1))], words=("덕", "같음", "덕"))
+    assert listed(G, w) == [full_text()]
 
 
 # ---------- raise ----------
@@ -258,11 +261,13 @@ def test_make_not_three(G, tmp_path):
 
 
 def test_make_91_days_not_counted(G, tmp_path):
-    # 90일은 건과 건 사이다 — 앞 건이 뒤 건보다 91일 앞서면 세지 않는다
+    # 90일은 지금(now)부터 센다(판정 AA) — 앞 건이 지금보다 90일을 넘게 앞서면 세지 않는다
     lines = [rline(before(93), "조사", "5", "없음"), rline(before(2), "조사", "5", "없음")]
     assert listed(G, make_world(tmp_path / "a", lines)) == []
-    lines = [rline(before(92), "조사", "5", "없음"), rline(before(2), "조사", "5", "없음")]
-    assert listed(G, make_world(tmp_path / "b", lines)) == [make_text(before(92), "-")]       # 꼭 90일 사이는 센다
+    lines = [rline(before(91), "조사", "5", "없음"), rline(before(2), "조사", "5", "없음")]
+    assert listed(G, make_world(tmp_path / "c", lines)) == []
+    lines = [rline(before(90), "조사", "5", "없음"), rline(before(2), "조사", "5", "없음")]
+    assert listed(G, make_world(tmp_path / "b", lines)) == [make_text(before(90), "-")]       # 꼭 90일 앞은 센다
 
 
 def test_make_other_tool_or_kind_not_counted(G, tmp_path):
@@ -558,6 +563,95 @@ def test_row_writes_only_rows_file_and_runs_nothing(G, tmp_path, monkeypatch):
     assert seen == ["results/results.md", "tools/rows.md", "tools/tools.md"]
     assert (root / "tools" / "tools.md").read_bytes() == tools_before and (root / "results" / "results.md").read_bytes() == results_before
     assert not (Path(w["cfg"]) / "plugins").exists() and not (Path(w["proj"]) / ".claude").exists()
+
+
+# ---------- 묶음 ④ 앞쪽 리뷰의 고침(판정 Y · Z · AA) ----------
+
+def pack_id(use):
+    tools = json.loads((KIT / "tools.json").read_text(encoding="utf-8"))["tools"]
+    ids = [t["id"] for t in tools if t.get("use") is use]
+    assert ids
+    return ids[0]
+
+
+def listed_rows(G, w):
+    """`list`의 `## 자란 줄` 절 → 글 목록(`- ` 뗌 · `없음`이면 빈 목록)."""
+    rc, out = grownkit.run(G, ["list", "--project", str(w["proj"])], w, now=NOW)
+    assert rc == 0, out
+    lines = out.splitlines()
+    i = lines.index("## 자란 줄") + 1
+    got = []
+    while i < len(lines) and not lines[i].startswith("## "):
+        got.append(lines[i][2:])
+        i += 1
+    return [] if got == ["없음"] else got
+
+
+def test_list_rows_keep_after_use_shows_both(G, tmp_path):
+    w = make_world(tmp_path / "a", rows=[rwline("줄 2", NOTES, "씀", before(5)), rwline("줄 2", NOTES, "그대로", before(2))])
+    assert listed_rows(G, w) == ["줄 2 | %s | 씀 | -" % NOTES, "줄 2 | %s | 그대로 | -" % NOTES]
+    w = make_world(tmp_path / "b", rows=[rwline("줄 2", NOTES, "그대로", before(5)), rwline("줄 2", NOTES, "씀", before(2))])
+    assert listed_rows(G, w) == ["줄 2 | %s | 그대로 | -" % NOTES, "줄 2 | %s | 씀 | -" % NOTES]
+    w = make_world(tmp_path / "c", rows=[rwline("줄 2", NOTES, "씀", before(9)), rwline("줄 2", NOTES, "그대로", before(5)),
+                                         rwline("줄 2", NOTES, "그대로", before(2))])
+    assert listed_rows(G, w) == ["줄 2 | %s | 씀 | -" % NOTES, "줄 2 | %s | 그대로 | -" % NOTES]       # 그대로는 열쇠마다 최신 하나
+
+
+def test_list_rows_retired_then_keep_not_revived(G, tmp_path):
+    w = make_world(tmp_path, rows=[rwline("줄 2", NOTES, "씀", before(9)), rwline("줄 2", NOTES, "내려 둠", before(5)),
+                                   rwline("줄 2", NOTES, "그대로", before(2))])
+    assert listed_rows(G, w) == ["줄 2 | %s | 그대로 | -" % NOTES]
+
+
+def test_row_new_use_retires_old_through_keep(G, tmp_path):
+    w = make_world(tmp_path, tools=[tline(NOTES), tline(OTHER)],
+                   rows=[rwline("줄 2", NOTES, "씀", before(5)), rwline("줄 2", NOTES, "그대로", before(3))])
+    rc, out = row_run(G, w, "--at", "줄 2", "--tool", OTHER, "--state", "씀")
+    assert rc == 0, out
+    assert rows_lines(w)[-2:] == [rwline("줄 2", NOTES, "내려 둠", NOW), rwline("줄 2", OTHER, "씀", NOW)]
+
+
+def test_row_eleventh_refused_through_keep(G, tmp_path):
+    places = ("줄 2", "줄 3", "줄 4", "종류 글", "종류 조사")
+    rows = [rwline(p, NOTES, "씀", before(3)) for p in places] + [rwline(p, OTHER, "시험 중", before(3)) for p in places]
+    rows.append(rwline("줄 2", NOTES, "그대로", before(1)))                  # 그대로가 끼어도 살아 있는 줄은 열 개다
+    w = make_world(tmp_path, tools=[tline(NOTES), tline(OTHER)], rows=rows)
+    before_bytes = rows_path(w).read_bytes()
+    rc, out = row_run(G, w, "--at", "종류 설계", "--tool", NOTES, "--state", "씀")
+    assert rc == 1 and out.splitlines()[0] == "grown row: 거절 — 살아 있는 자란 줄이 열 개다 — 내려 둘 줄을 먼저 고른다"
+    assert rows_path(w).read_bytes() == before_bytes
+
+
+def test_row_retire_accepts_tool_with_keep(G, tmp_path):
+    w = make_world(tmp_path, tools=[tline(NOTES, when=before(4)), tline(NOTES, when=before(2), state="내려 둠")],
+                   rows=[rwline("줄 2", NOTES, "씀", before(3)), rwline("줄 2", NOTES, "그대로", before(1))])
+    rc, out = row_run(G, w, "--at", "줄 2", "--tool", NOTES, "--state", "내려 둠")
+    assert rc == 0, out
+    assert rows_lines(w)[-1] == rwline("줄 2", NOTES, "내려 둠", NOW)
+
+
+def test_review2_only_for_usable_names(G, tmp_path):
+    def same(tool, row):
+        return [rline(before(10 - i), "글", row, tool, "같음") for i in range(3)]
+    ghosts = same("Example.Tool", "3") + same(pack_id(False), "4") + same("example-ghost", "2")
+    w = make_world(tmp_path / "a", ghosts)
+    assert listed(G, w) == []
+    cells = (before(8), "글", "3", "Example.Tool", "같음", "-")
+    assert G.result_signals("answer", w["home"], cells, NOW, None) == []
+    # 받는 이름(목록의 도구 · use: true인 꾸러미 id)이면 지금처럼 낸다
+    w = make_world(tmp_path / "b", ghosts + same(NOTES, "2"))
+    assert listed(G, w) == [review2_text("2번 줄")]
+    use_id = pack_id(True)
+    w = make_world(tmp_path / "c", ghosts + same(use_id, "4"))
+    assert listed(G, w) == [review2_text("4번 줄", use_id)]
+
+
+def test_make_old_pair_not_listed_but_added_fresh(G, tmp_path):
+    old = [rline(before(270), "조사", "5", "없음"), rline(before(266), "조사", "5", "없음")]
+    w = make_world(tmp_path, old)
+    assert listed(G, w) == []                                               # 지금 90일 안이 아니다
+    cells = (before(266), "조사", "5", "없음", "답 없음", "-")
+    assert G.result_signals("add", w["home"], cells, before(266), None) == [make_text(before(270), "-")]
 
 
 # ---------- results.py look ----------

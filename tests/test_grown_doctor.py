@@ -212,6 +212,16 @@ def test_state_off_with_row_suggests_on(G, tmp_path):
     assert st["asks"] == 1
 
 
+def test_state_off_with_row_then_keep_still_suggests_on(G, tmp_path):
+    w = gw(tmp_path)
+    add_tool(w)
+    add_row(w, when=before(3))
+    add_row(w, state="그대로", when=before(1))                 # 그대로 줄은 살아 있는 줄을 지우지 않는다(판정 Y)
+    t = one(state_of(G, w))
+    assert t["state"] == "없음"
+    assert t["cmd"] == "grown.py on %s --project %s" % (NAME, project_arg(w))
+
+
 def test_state_off_without_row_no_cmd(G, tmp_path):
     w = gw(tmp_path)
     add_tool(w)

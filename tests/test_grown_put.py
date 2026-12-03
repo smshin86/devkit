@@ -542,6 +542,32 @@ def test_drop_retire_rows(G, tmp_path):
     assert (c.shelf / "found" / "example-notes").is_dir()              # 선반의 글 · 마켓은 그대로
 
 
+def test_drop_retire_rows_through_keep(G, tmp_path):
+    c = setup(G, tmp_path)
+    assert put(c, ["--trial", "줄 2"])[0] == 0
+    keep = row_cells(when="2026-12-02 12:00:00Z", at="줄 2", tool="example-notes", state="그대로")
+    with open(str(c.rows), "a", encoding="utf-8") as f:
+        f.write("- " + " | ".join(keep) + "\n")                        # 시험 중 뒤의 그대로 — 살아 있는 줄은 그대로 시험 중이다
+    rc, out = do(c, ["drop", "example-notes", "--project", str(c.proj), "--retire"], now=NOW2)
+    assert rc == 0, out
+    assert [cells_of(l) for l in row_lines(c)][-1] == row_cells(when=NOW2, at="줄 2", tool="example-notes", state="내려 둠")
+    assert "- 내려 둠으로 적었다: 줄 2 · example-notes" in out.splitlines()
+
+
+def test_put_trial_limit_counts_through_keep(G, tmp_path):
+    c = setup(G, tmp_path)
+    places = ("줄 3", "줄 4", "종류 글", "종류 조사", "종류 설계")
+    rows = [row_cells(when="2026-12-01 09:00:00Z", at=p, tool=t, state="씀") for p in places for t in ("example-notes", "example-other")]
+    rows.append(row_cells(when="2026-12-01 10:00:00Z", at="줄 3", tool="example-notes", state="그대로"))
+    c.rows.parent.mkdir(parents=True, exist_ok=True)
+    c.rows.write_text("".join("- " + " | ".join(r) + "\n" for r in rows), encoding="utf-8")
+    before = c.rows.read_bytes()
+    rc, out = put(c, ["--trial", "줄 2"])
+    assert rc == 1, out
+    assert out.splitlines()[0] == "grown put: 거절 — 살아 있는 자란 줄이 열 개다 — 내려 둘 줄을 먼저 고른다", out
+    assert c.rows.read_bytes() == before and not c.tools.exists()
+
+
 def test_drop_plain_writes_nothing(G, tmp_path):
     c = setup(G, tmp_path)
     assert put(c)[0] == 0

@@ -622,6 +622,23 @@ def test_make_does_not_remove_swapped_real_folder(G, tmp_path, monkeypatch):
     assert out.splitlines()[-1] == RELOAD
 
 
+def test_make_prune_listdir_oserror_is_left(G, tmp_path, monkeypatch):
+    c = setup(G, tmp_path)
+    real = os.listdir
+
+    def listdir(path="."):
+        if isinstance(path, int):                       # fd로 읽는 자리만 막는다
+            raise OSError(13, "막힘")
+        return real(path)
+    monkeypatch.setattr(os, "listdir", listdir)
+    rc, out = make(c)
+    assert rc == 0, out
+    lines = out.splitlines()
+    assert "- 초안 폴더에 다른 것이 남아 지우지 않았다" in lines
+    assert not any("예기치" in l for l in lines)
+    assert (c.shelf / "made" / "skills" / NAME / "SKILL.md").is_file()      # 만든 것은 그대로 됐다
+
+
 # ---------- 판정 R — 프로젝트 쪽 세 마디 ----------
 
 def test_make_project_refuses_link_or_file_nodes(G, tmp_path):
