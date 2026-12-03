@@ -800,6 +800,7 @@ MSG_NO_REPO = "devkit 저장소를 찾지 못했습니다 — `--repo DIR`로 �
 USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fetch] | pull [--approved <원격 커밋>:<내 자리 커밋>] | record [--today D] | "
          "read-diff <id> | accept-read <id> --commit <커밋> [--today D] | self [--after --scope S [--project DIR]] "
          "| note add|remove|show [--project DIR] | grow [--copy <주소> [--unverified]] [--approved <표>] [--project DIR] "
+         "| block add --group <1–5> --weight <막음|묻기> --form <꼴> --why <까닭> --seen <YYYY-MM-DD> | block check|show "
          "(pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
 
 
@@ -2020,6 +2021,30 @@ def _grow_main(argv):
         return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
 
 
+def _block_main(argv):
+    """block add|check|show — 막을 목록 다루기. fence 모듈은 여기서만 늦게 들여온다."""
+    if not argv or argv[0] not in ("add", "check", "show"):
+        return _emit(1, USAGE)
+    keys = {"--group", "--weight", "--form", "--why", "--seen"}
+    got = _parse(argv[1:], keys if argv[0] == "add" else set())
+    if got is None:
+        return _emit(1, USAGE)
+    opts = got[0]
+    if argv[0] == "add" and any(k not in opts for k in keys):
+        return _emit(1, USAGE)
+    try:
+        c = _conduct()
+        import fence
+        home = c.home_dir(os.environ)
+        if home is None:
+            return _emit(1, "홈 폴더를 찾지 못했습니다")
+        if argv[0] == "add":
+            return _emit(*fence.block_add(home, opts["--group"], opts["--weight"], opts["--form"], opts["--why"], opts["--seen"]))
+        return _emit(*(fence.block_check(home) if argv[0] == "check" else fence.block_show(home)))
+    except Exception as e:
+        return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
+
+
 def main(argv):
     if argv and argv[0] == "diag":
         return _diag_main(argv[1:])
@@ -2031,6 +2056,8 @@ def main(argv):
         return _note_main(argv[1:])
     if argv and argv[0] == "grow":
         return _grow_main(argv[1:])
+    if argv and argv[0] == "block":
+        return _block_main(argv[1:])
     if argv and argv[0] == "shape" and len(argv) <= 2:
         path = argv[1] if len(argv) == 2 else DEFAULT_PATH
         data = load_tools(path)
