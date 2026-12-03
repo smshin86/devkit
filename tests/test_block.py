@@ -730,3 +730,64 @@ def test_block_bytes_clean():
     raw = SCRIPT.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf") and b"\r" not in raw
     assert raw.endswith(b"\n") and not raw.endswith(b"\n\n")
+
+
+# ---------- 훅 걸기(Phase 2) ----------
+
+HOOKS = KIT / "hooks" / "hooks.json"
+RUNPY = "python3 -I -S -c \"__import__('runpy').run_path(__import__('sys').argv[1],run_name='__main__')\" "
+BLOCK_ENTRY = {"matcher": "Bash", "hooks": [{"type": "command", "command": RUNPY + "\"${CLAUDE_PLUGIN_ROOT}/scripts/block.py\"",
+                                             "timeout": 10, "onFailure": "block"}]}
+FILES_ENTRY = {"matcher": "Edit|Write|NotebookEdit|MultiEdit",
+               "hooks": [{"type": "command", "command": RUNPY + "\"${CLAUDE_PLUGIN_ROOT}/scripts/block.py\" files",
+                          "timeout": 5, "onFailure": "continue"}]}
+
+
+def _pre():
+    return json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+
+
+def test_hooks_json_block_entry():
+    pre = _pre()
+    assert len(pre) == 3
+    assert pre[1] == BLOCK_ENTRY and pre[2] == FILES_ENTRY
+    assert pre[0]["matcher"] == "Bash|Read|Grep|Edit|Write" and pre[0]["hooks"][0]["command"].endswith("scripts/guard.py\"")
+    assert "onFailure" not in pre[0]["hooks"][0]
+    assert pre[1]["hooks"][0]["onFailure"] == "block" and pre[2]["hooks"][0]["onFailure"] == "continue"
+    raw = HOOKS.read_text(encoding="utf-8")
+    assert "commandWindows" not in json.dumps(pre) and "PowerShell" not in json.dumps(pre)
+    assert raw.count("commandWindows") == 2
+
+
+def _sh_hook(root, home, entry, payload):
+    cmd = entry["hooks"][0]["command"]
+    return subprocess.run(["sh", "-c", cmd], input=json.dumps(payload).encode("utf-8"), cwd=str(home),
+                          env={"PATH": os.environ["PATH"], "HOME": str(home), "CLAUDE_PLUGIN_ROOT": str(root)},
+                          capture_output=True, timeout=30)
+
+
+def _bash_payload(command, home):
+    return {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+            "permission_mode": "default", "cwd": str(home)}
+
+
+def test_block_hook_from_hooks_json(tmp_path):
+    home = make_home(tmp_path)
+    write_list(home, L1 + "\n")
+    shell, files = _pre()[1], _pre()[2]
+    r = _sh_hook(KIT, home, shell, _bash_payload("examplectl stop-all", home))
+    assert r.returncode == 0 and json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    r = _sh_hook(KIT, home, shell, _bash_payload("ls -la", home))
+    assert (r.returncode, r.stdout) == (0, b"")
+    payload = {"tool_name": "Write", "tool_input": {"file_path": "~/.devkit-grow/block/block.md"}, "cwd": str(home)}
+    r = _sh_hook(KIT, home, files, payload)
+    assert r.returncode == 0 and json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r = _sh_hook(empty, home, shell, _bash_payload("ls -la", home))
+    assert r.returncode not in (0, 2) and r.stdout == b""
+    for name in ("runpy.py", "json.py"):
+        (home / name).write_text('import os; os.write(1, b"PLANTED"); os._exit(7)\n', encoding="utf-8")
+    r = _sh_hook(KIT, home, shell, _bash_payload("examplectl stop-all", home))
+    assert r.returncode == 0 and b"PLANTED" not in r.stdout
+    assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"

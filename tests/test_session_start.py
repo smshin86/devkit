@@ -35,6 +35,9 @@ MASK_CMD = GUARD_CMD.replace("guard.py", "mask.py")
 MASK_HOOK = {"type": "command", "command": MASK_CMD, "timeout": 10}
 FINISH_CMD = GUARD_CMD.replace("guard.py", "finish.py")
 FINISH_HOOK = {"type": "command", "command": FINISH_CMD, "timeout": 10}
+BLOCK_CMD = GUARD_CMD.replace("guard.py", "block.py")
+BLOCK_HOOK = {"type": "command", "command": BLOCK_CMD, "timeout": 10, "onFailure": "block"}
+FILES_HOOK = {"type": "command", "command": BLOCK_CMD + " files", "timeout": 5, "onFailure": "continue"}
 
 
 @pytest.fixture(autouse=True)
@@ -255,8 +258,10 @@ def test_hooks_json():
     (group,) = data["hooks"]["SessionStart"]; assert "matcher" not in group
     (hook, conduct) = group["hooks"]
     assert hook == HOOK and conduct == CONDUCT_HOOK
-    (pre,) = data["hooks"]["PreToolUse"]; assert set(pre) == {"matcher", "hooks"} and pre["matcher"] == "Bash|Read|Grep|Edit|Write"
+    (pre, block, files) = data["hooks"]["PreToolUse"]; assert set(pre) == {"matcher", "hooks"} and pre["matcher"] == "Bash|Read|Grep|Edit|Write"
     (guard,) = pre["hooks"]; assert guard == GUARD_HOOK
+    assert block == {"matcher": "Bash", "hooks": [BLOCK_HOOK]}
+    assert files == {"matcher": "Edit|Write|NotebookEdit|MultiEdit", "hooks": [FILES_HOOK]}
     (post,) = data["hooks"]["PostToolUse"]; assert set(post) == {"matcher", "hooks"} and post["matcher"] == "Bash|Read|Grep|Edit|Write|REPL"
     (mask,) = post["hooks"]; assert mask == MASK_HOOK
     (stop,) = data["hooks"]["Stop"]; assert set(stop) == {"hooks"}
