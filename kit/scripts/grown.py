@@ -92,6 +92,7 @@ COMMANDS = {
     "put": (("--name", "--source", "--dir", "--commit", "--sha", "--project", "--installs", "--trial"), ("--replace", "--again"), 1),
     "on": (("--project",), (), 1),
     "drop": (("--project",), ("--retire",), 1),
+    "make": (("--from", "--name", "--sha", "--where", "--project"), ("--replace",), 0),
 }
 
 
@@ -2040,24 +2041,8 @@ def _list_cmd(opts, home, env, cwd):
     return _emit("list", 0, "됨", out)
 
 
-def _check_cmd(opts, home, env, cwd):
-    src = opts["--from"]
-    if not os.path.isabs(src):
-        src = os.path.join(cwd, src)
-    src = os.path.normpath(src)
-
-    def refuse(why):
-        return _emit("check", 1, "거절 — " + MSG_NOT_MADE, ["- " + why])
-
-    if os.path.islink(src):
-        return refuse("초안이 심볼릭 링크다")
-    if not os.path.isdir(src):
-        return refuse("초안 폴더가 없다")
-    try:
-        entries, files = disk_entries(src)
-    except GrownError as e:
-        return refuse(str(e))
-    sha = fingerprint(entries)
+def _draft_reasons(files):
+    """초안 파일들(`disk_entries`가 읽은 것)이 만든 스킬의 꼴인지 → (까닭들, SKILL.md 줄 수, 머리말의 name 또는 None). `check`와 `make`가 같이 쓴다."""
     reasons = []
     for rel, _data, _x in files:
         if not rel.endswith(".md"):
@@ -2091,6 +2076,28 @@ def _check_cmd(opts, home, env, cwd):
     for r in why_text:
         if r not in reasons:
             reasons.append(r)
+    return (reasons, n_lines, name)
+
+
+def _check_cmd(opts, home, env, cwd):
+    src = opts["--from"]
+    if not os.path.isabs(src):
+        src = os.path.join(cwd, src)
+    src = os.path.normpath(src)
+
+    def refuse(why):
+        return _emit("check", 1, "거절 — " + MSG_NOT_MADE, ["- " + why])
+
+    if os.path.islink(src):
+        return refuse("초안이 심볼릭 링크다")
+    if not os.path.isdir(src):
+        return refuse("초안 폴더가 없다")
+    try:
+        entries, files = disk_entries(src)
+    except GrownError as e:
+        return refuse(str(e))
+    sha = fingerprint(entries)
+    reasons, n_lines, name = _draft_reasons(files)
     if reasons:
         return _emit("check", 1, "거절 — " + MSG_NOT_MADE, ["- " + r for r in reasons])
     out = ["- 글만: 예",
@@ -2100,6 +2107,321 @@ def _check_cmd(opts, home, env, cwd):
            "- make에 넘길 인자: grown.py make --from %s --name %s --sha %s --where project|shelf --project <프로젝트 폴더>"
            % (_show(src, home), name, sha)]
     return _emit("check", 0, "됨", out)
+
+
+MADE_DESC = "이 PC에서 만든 스킬"
+
+
+def _make_form_ok(opts, pos):
+    return not pos and all(k in opts for k in ("--from", "--name", "--sha", "--where", "--project")) and opts["--where"] in ("project", "shelf")
+
+
+def _remove_draft(src, files):
+    """초안을 지운다 — 읽은 파일만 하나씩, 빈 폴더만 아래에서부터. 다 지웠으면 True, 다른 것이 남았으면 False."""
+    for rel, _d, _x in files:
+        p = os.path.join(src, *rel.split("/"))
+        try:
+            if os.path.isfile(p) and not os.path.islink(p):
+                os.unlink(p)
+        except OSError:
+            pass
+    for top, _dirs, _names in os.walk(src, topdown=False, followlinks=False):
+        try:
+            os.rmdir(top)
+        except OSError:
+            pass
+    return not os.path.lexists(src)
+
+
+def _make_cmd(opts, home, env, cwd, claude, now):
+    name, where, sha = opts["--name"], opts["--where"], opts["--sha"]
+    replace = "--replace" in opts
+    when = now or _now()
+    if check_name_shape(name) is not None:
+        raise Refuse(MSG_SHAPE)
+    if RE_SHA.fullmatch(sha) is None:
+        raise Refuse("지문의 꼴이 아니다(64자 16진 소문자)")
+    project = _project_dir(opts["--project"], cwd)
+    src = opts["--from"]
+    if not os.path.isabs(src):
+        src = os.path.join(str(cwd), src)
+    src = os.path.normpath(src)
+    # 1. 초안은 프로젝트 폴더 밖에 · 링크가 아니게
+    real_src, real_proj = os.path.realpath(src), os.path.realpath(project)
+    stem = real_proj if real_proj.endswith(os.sep) else real_proj + os.sep
+    if real_src == real_proj or real_src.startswith(stem):
+        raise Refuse("초안이 프로젝트 폴더 안에 있다")
+    if os.path.islink(src):
+        raise Refuse("초안이 심볼릭 링크다")
+    if not os.path.isdir(src):
+        raise Refuse("초안 폴더가 없다")
+    # 2. 꼴
+    try:
+        entries, files = disk_entries(src)
+    except GrownError as e:
+        raise Refuse(MSG_NOT_MADE, ["- " + str(e)])
+    reasons, _n, head_name = _draft_reasons(files)
+    if head_name and head_name != name:
+        reasons.append("머리말의 name이 --name과 다르다")
+    if reasons:
+        raise Refuse(MSG_NOT_MADE, ["- " + r for r in reasons])
+    # 3. 지문
+    if fingerprint(entries) != sha:
+        raise Refuse("초안의 지문이 --sha와 다르다(보인 뒤에 바뀌었다)")
+    # 4. 이름 · 자리
+    why = check_name(name, home, env, project, _kit(), replace=replace, sort="만든 스킬")
+    if why is not None:
+        raise Refuse(why)
+    cells = (when, name, "만든 스킬", "-", "-", "-", sha, "-", "-", "씀")
+    if not _line_ok(parse_tool_line, format_tool_line, cells):
+        raise Refuse("줄로 적을 수 없는 값이 있다")
+    c = _Ctx(name=name, sha=sha, files=files, cells=cells, replace=replace, project=project, env=env, claude=claude, home=home,
+             made=[], tools_path=Path(home).joinpath(*TOOLS_PARTS))
+    if where == "project":
+        skills_dir = os.path.join(project, ".claude", "skills")
+        c.dest = os.path.join(skills_dir, name)
+        if os.path.lexists(c.dest) and not replace:
+            raise Refuse(".claude/skills/%s/이 이미 있다(--replace일 때만 바꾼다)" % name)
+        rc, out = _make_project_apply(c)
+        if rc != 0:
+            return rc
+        shown = "- 만들었다: %s(이 프로젝트의 .claude/skills)" % name
+        calls = "- 부르는 이름: /" + name
+    else:
+        c.cfg = _config(env)
+        c.shelf = os.path.join(str(home), *SHELF_PARTS)
+        lock = _Lock(c.shelf)
+        try:
+            _chain_tracked(c.shelf, c.made)
+            lock.acquire()
+        except Exception:
+            lock.release()
+            _prune(c.made)
+            raise
+        try:
+            rc, out = _make_shelf_apply(c)
+        except Exception:
+            lock.release()
+            _prune(c.made)
+            raise
+        lock.release()
+        if rc != 0:
+            _prune(c.made)
+            return rc
+        shown = "- 만들었다: %s(선반의 made)" % name
+        calls = "- 부르는 이름: /made:" + name
+    lines = [shown, calls] + out
+    if not _remove_draft(src, files):
+        lines.append("- 초안 폴더에 다른 것이 남아 지우지 않았다")
+    if where == "shelf":
+        lines.append(MSG_RELOAD)
+    return _emit("make", 0, "됨", lines)
+
+
+def _make_project_apply(c):
+    """`<프로젝트>/.claude/skills/<이름>/`에 쓴다(줄 · claude 없음). → (0, 덧붙일 줄) 또는 (종료 코드, None — 이미 찍었다)."""
+    import shutil
+    skills_dir = os.path.dirname(c.dest)
+    backup = None
+    try:
+        _chain_tracked(skills_dir, c.made)
+        if os.path.lexists(c.dest):
+            backup = os.path.join(skills_dir, ".old-%s-%d" % (c.name, os.getpid()))
+            if os.path.islink(backup):
+                os.unlink(backup)
+            elif os.path.lexists(backup):
+                shutil.rmtree(backup)
+            os.rename(c.dest, backup)
+        _write_private_tree(c.dest, c.files)
+        ents, _f = disk_entries(c.dest)
+        if fingerprint(ents) != c.sha:
+            raise GrownError("쓴 글의 지문이 --sha와 다르다")
+    except Exception as e:
+        reason = str(e) if isinstance(e, GrownError) else "쓰지 못했다(%s)" % type(e).__name__
+        left = []
+        try:
+            if os.path.islink(c.dest):
+                os.unlink(c.dest)
+            elif os.path.lexists(c.dest):
+                shutil.rmtree(c.dest)
+            if backup is not None:
+                os.rename(backup, c.dest)
+        except OSError:
+            left.append("- 남은 것: .claude/skills/%s/ 폴더" % c.name)
+            if backup is not None and os.path.lexists(backup):
+                left.append("- 남은 것: 옛 폴더가 .claude/skills/%s에 있다" % os.path.basename(backup))
+        _prune(c.made)
+        return (_make_stop(reason, left, bool(left)), None)
+    out = []
+    if backup is not None:
+        shutil.rmtree(backup, ignore_errors=True)
+        if os.path.lexists(backup):
+            out.append("- 옛 폴더를 지우지 못했다: .claude/skills/%s" % os.path.basename(backup))
+    return (0, out)
+
+
+def _make_stop(reason, left, broken):
+    """되돌린 뒤의 끝맺음: 되돌리지 못한 것이 있으면 종료 3, 다 되돌렸으면 종료 1(남는 선언 줄 · 마켓 등록은 left에 적힌다)."""
+    if broken:
+        return _emit("make", 3, "멈춤 — 되돌리지 못한 것이 있다(%s)" % reason, left)
+    return _emit("make", 1, "멈춤 — " + reason, left)
+
+
+def _make_shelf_apply(c):
+    """선반 쪽 걸음(잠금 안). → (0, 덧붙일 줄) 또는 (종료 코드, None — 이미 찍었다). 실패하면 되돌린다."""
+    import shutil
+    key = MADE + "@" + MARKET
+    shelf, project, env, claude, cfg = c.shelf, c.project, c.env, c.claude, c.cfg
+    made_dir = os.path.join(shelf, MADE)
+    dest = os.path.join(made_dir, "skills", c.name)
+    pj_path = os.path.join(made_dir, ".claude-plugin", "plugin.json")
+    market = os.path.join(shelf, ".claude-plugin", "marketplace.json")
+    had_old = os.path.lexists(dest)
+    if had_old and not c.replace:
+        raise Refuse("선반에 같은 이름이 이미 있다(--replace일 때만 바꾼다)")
+    mk_before = market_state(cfg, shelf)
+    if mk_before == "other":
+        raise Stop(MSG_MARKET_OTHER)
+    if mk_before == "bad":
+        raise Stop(MSG_MARKET_BAD)
+    decl_before = _declared(project)
+    here = os.path.realpath(project)
+    before = _local_paths(cfg, key)
+    installed_before = any(rp == here for _p, rp in before)
+    others = [p for p, rp in before if rp != here]
+    on_here = _conduct().enabled(key, cfg, project) is True
+    list_raw, plugins = _read_market_list(market)
+    try:
+        with open(pj_path, "rb") as f:
+            pj_raw = f.read(MAX_LIST + 1)
+    except OSError:
+        pj_raw = None
+    k = _next_version(pj_path) if pj_raw is not None else 1
+    entry = {"name": MADE, "source": "./" + MADE, "description": MADE_DESC}
+    st = {"backup": None, "folder": False, "pj": False, "list": False, "add": False, "add_ok": False, "install": False}
+    try:
+        # 5. 선반에 쓴다: 글 → 꾸러미 머리말(판 올림) → 목록 파일의 made 항목(없을 때)
+        if had_old:
+            backup = os.path.join(shelf, ".old-%s-%d" % (c.name, os.getpid()))
+            if os.path.islink(backup):
+                os.unlink(backup)
+            elif os.path.lexists(backup):
+                shutil.rmtree(backup)
+            os.rename(dest, backup)
+            st["backup"] = backup
+        _chain_tracked(os.path.dirname(dest), c.made)
+        st["folder"] = True
+        _write_private_tree(dest, c.files)
+        _chain_tracked(os.path.dirname(pj_path), c.made)
+        st["pj"] = True
+        _atomic_write(pj_path, json.dumps({"name": MADE, "version": "0.0.%d" % k, "description": MADE_DESC}, ensure_ascii=False, indent=2) + "\n")
+        if not any(e["name"] == MADE for e in plugins):
+            _chain_tracked(os.path.dirname(market), c.made)
+            st["list"] = True
+            _atomic_write(market, _market_text(list(plugins) + [entry]))
+        # 자기 검사
+        _raw2, plugins2 = _read_market_list(market)
+        if not any(e["name"] == MADE and e.get("source") == "./" + MADE for e in plugins2):
+            raise _PutFail("선반의 목록 파일을 다시 읽었더니 made 항목이 없다")
+        with open(pj_path, "rb") as f:
+            pj = json.loads(f.read(MAX_LIST).decode("utf-8"))
+        if pj.get("name") != MADE or pj.get("version") != "0.0.%d" % k:
+            raise _PutFail("꾸러미 머리말을 다시 읽었더니 맞지 않다")
+        ents, files2 = disk_entries(dest)
+        if fingerprint(ents) != c.sha:
+            raise _PutFail("선반에 쓴 글의 지문이 --sha와 다르다")
+        again_md = [d for rel, d, _x in files2 if rel == "SKILL.md"]
+        head = front_value(again_md[0].decode("utf-8"), "name") if again_md else None
+        if head != c.name:
+            raise _PutFail("선반에 쓴 SKILL.md의 머리말이 맞지 않다")
+        # 6 · 7. made가 이 프로젝트에 켜져 있지 않을 때만: 마켓 등록 → 깔기(이미 깔렸으면 켜기)
+        if not on_here:
+            now_state = market_state(cfg, shelf)
+            if now_state == "other":
+                raise _PutFail(MSG_MARKET_OTHER)
+            if now_state == "bad":
+                raise _PutFail(MSG_MARKET_BAD)
+            st["add"] = True
+            rc, _out = run_claude(["plugin", "marketplace", "add", shelf, "--scope", "local"], project, env, claude)
+            if rc != 0:
+                raise _PutFail(_claude_fail("plugin marketplace add", rc))
+            st["add_ok"] = True
+            if market_state(cfg, shelf) != "ours":
+                raise _PutFail("마켓 등록을 다시 읽었더니 이 선반이 아니다")
+            sub = ["plugin", "enable", key, "-s", "local"] if installed_before else ["plugin", "install", key, "--scope", "local"]
+            rc, _out = run_claude(sub, project, env, claude)
+            if rc != 0:
+                raise _PutFail(_claude_fail("plugin " + sub[1], rc))
+            st["install"] = True
+            if st["backup"] is not None:
+                rc, _out = run_claude(["plugin", "update", key, "--scope", "local"], project, env, claude)
+                if rc != 0:
+                    raise _PutFail(_claude_fail("plugin update", rc))
+        # 8. 줄
+        try:
+            append_list(c.tools_path, [format_tool_line(c.cells)])
+        except (GrownError, OSError):
+            raise _PutFail("tools.md를 적지 못했다")
+    except Exception as e:
+        reason = str(e) if isinstance(e, (_PutFail, GrownError)) else "쓰지 못했다(%s)" % type(e).__name__
+        return (_make_rollback(c, st, reason, key, market, list_raw, pj_path, pj_raw, dest, mk_before, decl_before), None)
+    out = []
+    if st["backup"] is not None:
+        shutil.rmtree(st["backup"], ignore_errors=True)
+        if os.path.lexists(st["backup"]):
+            out.append("- 옛 폴더를 지우지 못했다: %s/shelf/%s" % (SHOWN, os.path.basename(st["backup"])))
+        if others:
+            out.insert(0, "- made를 켜 둔 다른 프로젝트 %d곳에도 바뀐다" % len(others))
+    return (0, out)
+
+
+def _make_rollback(c, st, reason, key, market, list_raw, pj_path, pj_raw, dest, mk_before, decl_before):
+    """역순으로 되돌린다(`_put_rollback`과 같은 차례 — 폴더가 `made/skills/<이름>/` 하나고 꾸러미 머리말을 옛 글로 되쓰는 것이 다르다).
+    남는 선언 줄 · 처음 더한 마켓 등록은 늘 적는다. 되돌리지 못한 것이 있으면 종료 3, 아니면 1."""
+    import shutil
+    left = []
+    broken = False
+    if st["install"]:
+        rc, _out = run_claude(["plugin", "disable", key, "-s", "local"], c.project, c.env, c.claude)
+        if rc != 0:
+            broken = True
+            left.append("- 남은 것: 이 프로젝트에 켜진 made(plugin disable이 실패했다 — 손으로 끈다)")
+    if st["list"]:
+        try:
+            if list_raw is not None:
+                _atomic_write(market, list_raw)
+            elif st["add"]:
+                _atomic_write(market, _market_text([]))
+            elif os.path.lexists(market):
+                os.unlink(market)
+        except OSError:
+            broken = True
+            left.append("- 남은 것: 선반의 목록 파일(.claude-plugin/marketplace.json)에 made 항목")
+    if st["pj"]:
+        try:
+            if pj_raw is not None:
+                _atomic_write(pj_path, pj_raw)
+            elif os.path.lexists(pj_path):
+                os.unlink(pj_path)
+        except OSError:
+            broken = True
+            left.append("- 남은 것: 선반의 made/.claude-plugin/plugin.json(판을 올린 채다)")
+    if st["folder"] or st["backup"] is not None:
+        try:
+            if os.path.islink(dest):
+                os.unlink(dest)
+            elif os.path.lexists(dest):
+                shutil.rmtree(dest)
+            if st["backup"] is not None:
+                os.rename(st["backup"], dest)
+        except OSError:
+            broken = True
+            left.append("- 남은 것: 선반의 %s/skills/%s/ 폴더" % (MADE, c.name))
+            if st["backup"] is not None and os.path.lexists(st["backup"]):
+                left.append("- 남은 것: 옛 폴더가 %s/shelf/%s에 있다" % (SHOWN, os.path.basename(st["backup"])))
+    left += _leftover_lines(c.cfg, c.shelf, c.project, mk_before, decl_before, st["add_ok"])
+    _prune(c.made)
+    return _make_stop(reason, left, broken)
 
 
 def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=None, stdin_text=None):
@@ -2123,6 +2445,8 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
             return _usage(cmd)
         if (cmd == "put" and not _put_form_ok(opts, pos)) or (cmd in ("on", "drop") and (len(pos) != 1 or "--project" not in opts)):
             return _usage(cmd)
+        if cmd == "make" and not _make_form_ok(opts, pos):
+            return _usage(cmd)
         if cmd == "drop" and "--retire" in opts and pos[0] == MADE:
             return _emit(cmd, 2, "거절 — " + MSG_BAD_USAGE, ["- --retire는 made에 쓰지 않는다", USAGE])
         if now is not None and not _time_ok(now):
@@ -2132,7 +2456,7 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
             return _check_cmd(opts, home, env, cwd)
         if home is None:
             return _emit(cmd, 1, "멈춤 — " + MSG_NO_HOME)
-        if cmd in ("fetch", "put", "on", "drop"):
+        if cmd in ("fetch", "put", "on", "drop", "make"):
             try:
                 if cmd == "fetch":
                     return _fetch_cmd(opts, pos, home, env, cwd, git, base_url)
@@ -2140,6 +2464,8 @@ def main(argv, env=None, cwd=None, git=None, claude=None, base_url=None, now=Non
                     return _put_cmd(opts, pos, home, env, cwd, git, claude, base_url, now)
                 if cmd == "on":
                     return _on_cmd(opts, pos, home, env, cwd, claude)
+                if cmd == "make":
+                    return _make_cmd(opts, home, env, cwd, claude, now)
                 return _drop_cmd(opts, pos, home, env, cwd, claude, now)
             except Refuse as e:
                 return _emit(cmd, 1, "거절 — " + str(e), e.lines)
