@@ -158,6 +158,26 @@ def test_conduct_grown_tail_no_bed_words():
     assert "먼저 쓴다" in lines[26] and "를 먼저 쓴다" in grown
 
 
+# 계획 0.20: doctor 안내에 더하는 줄(글자 그대로)
+DOCTOR_GROWN_LINE = ("- 자란 도구 — 진단의 「자란 도구」 절이 보인 줄(끄는 줄 · 되살리는 줄 · 켜는 줄)을 번호 하나씩으로 묻는다. "
+                     "「바뀜」은 되살릴지 · 새로 읽고 적을지 둘 가운데 고르게 하고, 「뒤처짐」은 보이기만 한다. "
+                     "승인되면 보인 줄 그대로 친다(`devkit:seek`의 「누가 치나」와 같다). "
+                     "원본의 새 판은 사용자가 「볼까요」에 「예」라고 한 때만 `grown.py fetch <이름> --latest`를 친다.")
+
+
+def test_doctor_guide_grown_line():
+    lines = guide("doctor").splitlines()
+    assert lines.count(DOCTOR_GROWN_LINE) == 1
+    i = lines.index(DOCTOR_GROWN_LINE)
+    j = next(k for k, l in enumerate(lines) if l.startswith("- 사본 주소 받기"))
+    assert i + 1 == j                      # 사본 주소 받기 줄 바로 앞
+    assert len(lines) == 49 and len(lines) <= 60
+    assert len([l for l in lines if l.startswith("- 자란 도구")]) == 1
+    low = DOCTOR_GROWN_LINE.lower()
+    for w in BED_WORDS:
+        assert w not in low, w
+
+
 def test_guides_lines():
     for name in NEW_GUIDES:
         assert len(guide(name).split("\n")) - 1 <= 60, name
