@@ -313,7 +313,7 @@ def test_readme_finish_section():
         assert s in body, s
     codex = [x for x in lines if x.startswith("| Codex | 끝내기 전 점검의 귀띔이 없다")]
     assert len(codex) == 1 and "skills/check/SKILL.md" in codex[0]
-    assert len(sec) <= 10
+    assert len(sec) <= 13
     assert lines[3] == README_LINE4 and "`.devkit/screens.md`" in lines[3]
 
 
@@ -341,7 +341,7 @@ def test_readme_finish_section_says_commands_and_limits():
     for s in ("Write·Edit", "명령", "다른 AI", "지우기", "이름 바꾸기", "되풀이", "/mnt/"):
         assert s in body, s
     assert "AI가 파일 고치기 도구(Write·Edit)로 직접 고친 것만 센다" not in body
-    assert len(sec) <= 10
+    assert len(sec) <= 13
 
 
 @pytest.mark.parametrize("args,scope", [
@@ -828,8 +828,9 @@ README_RESULT_LINE = ("도구를 둘 이상 쓴 차례에는(파일을 고치지
                       "\"결과물이 남는 일이었으면 줄을 적고 한마디를 물으라\"고 한 번 귀띔한다(파일을 고친 차례면 점검 귀띔과 한 번에). "
                       "결과물이 남는 일인지는 AI가 가른다 — 명령을 대신 돌린 차례에도 귀띔이 보일 수 있다. "
                       "`devkit:doctor`의 차례, 한마디를 덧붙인 차례, 계획 모드, 백그라운드로 일을 건 차례와 그 알림 뒤의 차례에는 하지 않는다.")
-README_SWITCH_LINE = ("점검 귀띔은 지금 끄는 스위치가 없다 — `.devkit-guard-off`로도 안 꺼진다. "
-                      "결과 줄 귀띔만 환경 변수 `DEVKIT_RESULT_NUDGE=off`로 끈다(Claude Code 설정 파일의 `env`에 적으면 훅에 닿는다).")
+README_SWITCH_LINE = ("점검 귀띔은 통째로 끄는 스위치가 없다 — `.devkit-guard-off`로도 안 꺼진다. "
+                      "명령 뒤에 파일이 바뀌었나 살피는 것은 환경 변수 `DEVKIT_CHANGE_SCAN=off`로 끈다(그러면 고치기 도구로 고친 일만 센다 · 아래 돌려보내기도 따른다). "
+                      "결과 줄 귀띔은 `DEVKIT_RESULT_NUDGE=off`로 끈다(둘 다 Claude Code 설정 파일의 `env`에 적으면 훅에 닿는다).")
 README_MERGED_LINE = ("AI가 끝 보고에 `끝내기 전 점검:` 줄을 이미 적었으면 귀띔하지 않는다. 두 번째로 끝내려 할 때는 그대로 보낸다. "
                       "`.devkit/` 안만 고친 일과 프로젝트 폴더 밖을 고친 일에는 귀띔하지 않는다.")
 
@@ -841,7 +842,7 @@ def test_readme_finish_section_says_result_nudge():
     assert sec.count(README_RESULT_LINE) == 1 and sec.count(README_SWITCH_LINE) == 1 and sec.count(README_MERGED_LINE) == 1
     assert sec.index(README_MERGED_LINE) < sec.index(README_RESULT_LINE) < sec.index(README_SWITCH_LINE)
     assert sum("끄는 스위치가 없다" in x for x in sec) == 1
-    assert len(sec) == 10
+    assert len(sec) == 13
 
 
 # ---------- 0.10.5 막기 ----------
