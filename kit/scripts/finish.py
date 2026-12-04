@@ -54,6 +54,7 @@ QUIET_SCRIPTS = ("doctor.py", "grow.py")
 RESULT_SCRIPT = "results.py"
 RESULT_WRITES = ("add", "answer")
 NUDGE_ENV = "DEVKIT_RESULT_NUDGE"
+SCAN_ENV = "DEVKIT_CHANGE_SCAN"
 TRIM = "'\"`;&|()<>,[]{}"
 
 
@@ -322,6 +323,8 @@ def should_speak(data):
             if rest is not None and not under_devkit(rest):    # `.devkit`은 뒤쪽 조각에서만 본다
                 return True
     if since is None or not may_have_changed(lines) or skip_root(root):
+        return False
+    if os.environ.get(SCAN_ENV, "").strip().lower() == "off":
         return False
     return changed_since(root, since)
 

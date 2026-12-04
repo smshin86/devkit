@@ -1119,3 +1119,44 @@ def test_result_after_nudge_then_notification(tmp_path, home, proj):
     assert silent(go(tmp_path, home, proj, seq(followed), last="알림 봤다"))
     not_followed = assistant_text("남긴 줄을 적었다.")                    # 귀띔 뒤 답에 점검 줄이 없음 — 남은 꼴
     assert reason_of(go(tmp_path, home, proj, seq(not_followed), last="알림 봤다")) == F.REASON
+
+
+# ---------- 0.10.8 살핌만 끄는 스위치 ----------
+
+@pytest.fixture(autouse=True)
+def _no_scan_switch(monkeypatch):
+    monkeypatch.delenv("DEVKIT_CHANGE_SCAN", raising=False)
+
+
+def test_scan_switch_const():
+    assert F.SCAN_ENV == "DEVKIT_CHANGE_SCAN"
+
+
+def test_scan_switch_off_skips_scan(tmp_path, home, proj, monkeypatch):
+    touch(proj / "a.py", T0 + 100)
+    tx = write_tx(tmp_path / "tx" / "t.jsonl", shell_lines())
+    data = json.loads(payload(tx, cwd=str(proj)))
+    assert F.should_speak(data) is True
+    for v in ("off", " OFF "):
+        monkeypatch.setenv("DEVKIT_CHANGE_SCAN", v)
+        assert F.should_speak(data) is False, v
+        r = run(payload(tx, cwd=str(proj)), home, proj, env={"DEVKIT_CHANGE_SCAN": v})
+        assert (r.returncode, r.stdout, r.stderr) == (0, b"", b""), v
+    monkeypatch.delenv("DEVKIT_CHANGE_SCAN")
+    assert speaks(run(payload(tx, cwd=str(proj)), home, proj))
+
+
+def test_scan_switch_off_keeps_edit_tool(tmp_path, home, proj, monkeypatch):
+    monkeypatch.setenv("DEVKIT_CHANGE_SCAN", "off")
+    tx = write_tx(tmp_path / "tx" / "t.jsonl", shell_lines() + [assistant_tool("Write", file_path=str(proj / "a.py"))])
+    assert F.should_speak(json.loads(payload(tx, cwd=str(proj)))) is True
+    assert speaks(run(payload(tx, cwd=str(proj)), home, proj, env={"DEVKIT_CHANGE_SCAN": "off"}))
+
+
+@pytest.mark.parametrize("v", ["0", "no", "", "offf"])
+def test_scan_switch_other_values(tmp_path, home, proj, monkeypatch, v):
+    touch(proj / "a.py", T0 + 100)
+    monkeypatch.setenv("DEVKIT_CHANGE_SCAN", v)
+    tx = write_tx(tmp_path / "tx" / "t.jsonl", shell_lines())
+    assert F.should_speak(json.loads(payload(tx, cwd=str(proj)))) is True
+    assert speaks(run(payload(tx, cwd=str(proj)), home, proj, env={"DEVKIT_CHANGE_SCAN": v}))
