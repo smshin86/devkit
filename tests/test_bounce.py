@@ -9,6 +9,7 @@ import runpy
 import shlex
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -177,7 +178,10 @@ def test_row1_bad_input(tmp_path, home, proj):
              json.dumps(dict(good, cwd="")),
              json.dumps(dict(good, transcript_path=str(tmp_path / "none.jsonl"))),
              json.dumps(dict(good, transcript_path=str(tmp_path))),
-             json.dumps(dict(good, permission_mode="plan"))]
+             json.dumps(dict(good, permission_mode="plan")),
+             payload(tx, proj, stop_hook_active=GAP),          # 열쇠가 없다
+             json.dumps(dict(good, stop_hook_active=0)),       # bool이 아닌 거짓
+             json.dumps(dict(good, stop_hook_active=None))]
     for raw in cases:
         assert silent(run(raw, home, proj)), raw
 
@@ -307,6 +311,25 @@ def test_row10_unreadable_allow_silent(tmp_path, home, proj):
     p.rmdir()
     p.write_bytes(b"#" * 32769)
     assert silent(go(tmp_path, home, proj, ask_lines(proj)))
+
+
+# 계획 0.3의 묻기 글 — 구현의 상수에서 만들지 않고 글자로 박는다(서식 자리도 그대로)
+PLAN_ASK = "\n".join((
+    "시험 명령 묻기: 이번에 파일을 고쳤는데, 이 프로젝트(%(root)s)에는 사용자가 승인한 시험 명령이 없다.",
+    "사용자의 답을 기다리는 중이면 아무것도 더 하지 말고 그대로 멈춘다 — 다음에 답을 받을 때 함께 묻는다.",
+    "아니면 프로젝트를 읽고 2분 안에 끝나는 시험 명령 후보를 하나 고른다 — 한 프로그램을 부르는 한 줄(잇는 기호 없이). 승인받기 전에는 돌리지 않는다.",
+    "후보 한 줄을 사용자에게 글자 그대로 보이고, 적어 둘지 · 다른 명령을 쓸지 · 시험 명령 없이 갈지를 묻는다.",
+    "답을 받으면 아래에서 맞는 줄을 돌린다. 물음이 뜨면 사용자가 거기서 허락한다. 물음이 거부되거나 쓰지 못하면 그 한 줄을 사용자에게 보이고 사용자의 터미널에서 치게 한다.",
+    "  python3 %(doctor)s allow test --project %(qroot)s --secs 120 --cmd '<명령>'",
+    "  python3 %(doctor)s allow no-test --project %(qroot)s",
+    "승인된 뒤에 그 명령을 글자 그대로 한 번 돌려, 상한 안에 통과하는지와 돈 시험이 0개가 아닌지 보고 사용자에게 말한다.",
+    "답할 사람이 없는 실행이면 묻지 않고 후보도 돌리지 않는다 — 끝 보고 끝에 「승인된 시험 명령이 없다」고 한 줄 적는다.",
+))
+
+
+def test_ask_text_matches_plan():
+    assert len(PLAN_ASK.split("\n")) == 9
+    assert BN.ASK_TEXT == PLAN_ASK
 
 
 def test_ask_text_quotes_root(tmp_path, home):
@@ -473,6 +496,7 @@ def test_hook_makes_no_files(tmp_path, home, proj):
 
 
 def test_bounce_no_pycache(tmp_path, home, proj):
+    # 이 시험은 「훅이 꾸러미 폴더에 아무것도 남기지 않는다」는 굴기를 붙든다 — 10행의 sys.dont_write_bytecode 줄 자체는 test_bounce_allow.py의 AST 시험이 지킨다
     before = sorted(os.listdir(SCRIPTS))
     assert is_ask(go(tmp_path, home, proj, ask_lines(proj)))
     assert sorted(os.listdir(SCRIPTS)) == before
@@ -530,6 +554,37 @@ def test_allow_fifo_silent(tmp_path, home, proj):
     assert BN.read_allow(str(home)) == ("bad", None, "보통 파일이 아닙니다")
 
 
+def test_load_allow_fifo_after_stat(tmp_path, home, monkeypatch):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("mkfifo가 없다")
+    p = allow_file(home)
+    p.parent.mkdir(parents=True)
+    os.mkfifo(str(p))
+    plain = tmp_path / "plain.md"
+    plain.write_bytes(b"")
+    target = str(p)
+    real_stat = os.stat
+
+    def fake_stat(path, *a, **k):               # 허락 기록의 길로 본 때만 보통 파일이었던 꼴 — 다른 길은 진짜 값
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == target:
+            return real_stat(str(plain))
+        return real_stat(path, *a, **k)
+    monkeypatch.setattr(os, "stat", fake_stat)
+    out = []
+    th = threading.Thread(target=lambda: out.append(BN.load_allow(str(home))), daemon=True)
+    th.start()
+    try:
+        th.join(10)
+        alive = th.is_alive()
+    finally:
+        try:                                     # 멈춘 스레드가 남지 않게 쓰는 쪽을 한 번 열었다 닫는다
+            os.close(os.open(target, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+    assert not alive
+    assert out == [("bad", None, "보통 파일이 아닙니다", None)]
+
+
 def test_hooks_json_bounce_command_runs(tmp_path, home, proj):
     data = json.loads(HOOKS.read_text(encoding="utf-8"))
     (stop,) = data["hooks"]["Stop"]
@@ -543,3 +598,6 @@ def test_hooks_json_bounce_command_runs(tmp_path, home, proj):
                        cwd=str(proj), env=env, capture_output=True, timeout=30)
     assert is_ask(r)
     assert verdict(r)["reason"] == ask_text(root_of(proj))
+    empty = subprocess.run(["bash", "-c", cmd.replace("python3", sys.executable, 1)], input=b"",
+                           cwd=str(proj), env=env, capture_output=True, timeout=30)
+    assert silent(empty)

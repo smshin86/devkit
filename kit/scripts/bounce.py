@@ -185,15 +185,25 @@ def load_allow(home):
         return ("none", [], [], b"")
     big = "%d바이트를 넘습니다" % ALLOW_MAX_BYTES
     try:
-        st = os.stat(path)
-        if st.st_size > ALLOW_MAX_BYTES:
-            return ("bad", None, big, None)
-        if (st.st_mode & _FMT_MASK) not in (_FMT_REG, _FMT_DIR):      # FIFO · 소켓 · 장치는 열지 않는다 — 여는 데서 멈춘다
-            return ("bad", None, "보통 파일이 아닙니다", None)
-        with open(path, "rb") as f:
-            raw = f.read(ALLOW_MAX_BYTES + 1)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))      # 한 번 열어 그 fd로 본다 — 길로 보고 다시 여는 사이에 FIFO로 바뀌어도 멈추지 않는다
+        try:
+            st = os.fstat(fd)
+            if st.st_size > ALLOW_MAX_BYTES:
+                return ("bad", None, big, None)
+            if (st.st_mode & _FMT_MASK) not in (_FMT_REG, _FMT_DIR):      # FIFO · 소켓 · 장치는 읽지 않는다
+                return ("bad", None, "보통 파일이 아닙니다", None)
+            chunks, got = [], 0
+            while got <= ALLOW_MAX_BYTES:
+                b = os.read(fd, ALLOW_MAX_BYTES + 1 - got)
+                if not b:
+                    break
+                chunks.append(b)
+                got += len(b)
+        finally:
+            os.close(fd)
     except OSError as e:
         return ("bad", None, "읽지 못했습니다(%s)" % type(e).__name__, None)
+    raw = b"".join(chunks)
     if len(raw) > ALLOW_MAX_BYTES:
         return ("bad", None, big, None)
     try:
@@ -278,8 +288,8 @@ def _runs(o, cmd, secs):
             ok = secs == SECS_DEFAULT
         else:
             ok = isinstance(t, (int, float)) and not isinstance(t, bool) and t == secs * 1000
-        if ok and inp.get("run_in_background") is not True:
-            out.append(b.get("id"))
+        if ok and inp.get("run_in_background") is not True and isinstance(b.get("id"), str) and b["id"]:
+            out.append(b["id"])
     return out
 
 

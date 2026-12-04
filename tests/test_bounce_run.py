@@ -239,6 +239,17 @@ def test_run_not_bash_or_sidechain(tmp_path, home, proj):
     assert reason(go(tmp_path, home, proj, [base_line(), edit(proj), side, side_result])) == text1(proj, BN.WHY_NONE)
 
 
+@pytest.mark.parametrize("form", ["gap", "empty"])
+def test_run_without_id_not_a_run(tmp_path, home, proj, form):
+    write_allow(home, test_row(proj))
+    run_line, result = bash_run(id=""), bash_result(id="")
+    if form == "gap":                                    # id · tool_use_id 열쇠 자체가 없다
+        del run_line["message"]["content"][0]["id"]
+        del result["message"]["content"][0]["tool_use_id"]
+    lines = [base_line(), edit(proj), run_line, result]
+    assert reason(go(tmp_path, home, proj, lines)) == text1(proj, BN.WHY_NONE)
+
+
 def test_result_broken_is_error(tmp_path, home, proj):
     write_allow(home, test_row(proj))
     lines = [base_line(), edit(proj), bash_run(), bash_result(is_error=True, tur="Error: exit code 1")]
@@ -345,9 +356,49 @@ def test_result_time_unparseable(tmp_path, home, proj):
     no_ts = [base_line(), edit(proj), bash_run(), bash_result(ts=None)] + tail
     assert reason(go(tmp_path, home, proj, with_ts)) == text1(proj, BN.WHY_CHANGED)
     assert silent(go(tmp_path, home, proj, no_ts))
+    # 직접 단언: 시각이 없으면 ②(훑기)를 건너뛰어 통과이고, 시각이 있으면 훑기를 한 번 부른다 — 「② 건너뜀」과 「예외로 조용함」을 가른다
+    calls = []
+    fin = dict(FIN, changed_since=lambda *a, **k: calls.append(a) or False)
+    turn = with_ts[1:]                       # 기준 줄 뒤 — Edit · 실행 · 결과 · 뒤 Bash(바꿀 수 있는 도구)
+    i = 1                                    # 실행 줄
+    assert BN.passed(turn, i, None, str(proj), str(proj), fin) is True
+    assert calls == []
+    assert BN.passed(turn, i, time.time() - 500, str(proj), str(proj), fin) is True
+    assert len(calls) == 1
 
 
 # ---------- 글 1 · 글 2 · 알림 · 천장 ----------
+
+# 계획 0.2의 글 셋 — 구현의 상수에서 만들지 않고 글자로 박는다(서식 자리도 그대로 · WAIT 줄만 finish의 것)
+PLAN_TEXT1 = "\n".join((
+    "시험 돌려보내기(1/2): 이번에 파일을 고쳤는데, 승인된 시험 명령이 마지막 고침 뒤에 통과한 기록이 없다 — %(why)s.",
+    FIN["WAIT"],
+    "아니면 프로젝트 뿌리(%(root)s)에서 아래 한 줄을 글자 그대로 돌린다 — 앞뒤에 아무것도 덧붙이지 않고, 뒤에서 돌리지 않고, 상한 %(secs)d초(timeout %(ms)d)로. 뿌리로 옮겨야 하면 옮기는 명령을 따로 한 번 부른 뒤 이 줄만 친다.",
+    "%(cmd)s",
+    "상한에 걸리면 다시 돌리지 않는다. 깨지면 이번에 내가 고친 것 때문인지 먼저 본다. 그렇다면 고치고 같은 줄을 다시 돌린다. 아니라면(원래 깨져 있었거나 이 환경에서만 깨지면) 고치지 말고 끝 보고의 첫 줄에 `시험이 깨진 채 끝남`이라 적고 까닭을 적는다.",
+    "시험을 지우거나 건너뛰게 하거나 기대값을 바꿔서 통과시키지 않는다. 시험이나 이 명령이 부르는 파일을 고쳤으면 끝 보고에 적는다.",
+))
+PLAN_TEXT2 = "\n".join((
+    "시험 돌려보내기(2/2): 승인된 시험 명령이 아직 마지막 고침 뒤에 통과하지 않았다 — %(why)s.",
+    FIN["WAIT"],
+    "아니면 프로젝트 뿌리(%(root)s)에서 아래 한 줄을 글자 그대로, 상한 %(secs)d초(timeout %(ms)d)로 한 번 더 돌린다.",
+    "%(cmd)s",
+    "통과하면 끝 보고를 이어 간다. 통과시키지 못하면 더 붙들지 말고 끝낸다 — 끝 보고의 첫 줄에 `시험이 깨진 채 끝남`이라고 적고, 무엇이 깨졌는지와 해 본 것을 적는다. 시험을 약하게 고쳐 통과시키지 않는다.",
+))
+PLAN_NOTE = "\n".join((
+    "시험 알림: 승인된 시험 명령이 상한 %(secs)d초 안에 끝나지 않았다. 다시 돌리지 않는다.",
+    "뒤로 넘어간 그 명령이 아직 돌고 있으면 멈춘다.",
+    "끝 보고의 첫머리에 `시험 명령이 상한 %(secs)d초 안에 끝나지 않음`이라고 한 줄 적는다 — 더 좁힌 명령으로 바꾸거나 상한을 올리는 것은 사용자가 정한다.",
+    FIN["WAIT"],
+))
+
+
+def test_texts_match_plan():
+    assert [len(t.split("\n")) for t in (PLAN_TEXT1, PLAN_TEXT2, PLAN_NOTE)] == [6, 5, 4]
+    assert BN.TEXT1 == PLAN_TEXT1
+    assert BN.TEXT2 == PLAN_TEXT2
+    assert BN.NOTE_TEXT == PLAN_NOTE
+
 
 def test_text1_exact(tmp_path, home, proj):
     write_allow(home, test_row(proj))
