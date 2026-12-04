@@ -67,7 +67,7 @@ def test_constants():
     assert BN.ALLOW_MAX_BYTES == 32768
     assert BN.ALLOW_PARTS == (".devkit-grow", "block", "allow.md")
     assert BN.KINDS == ("test", "no-test", "run")
-    assert BN.BAD_CMD == (("|", "|"), (";", ";"), ("&", "&"), ("<", "<"), (">", ">"), ("`", "`"), ("$(", "$("), ("\n", "줄 바꿈"))
+    assert BN.BAD_CMD == (("|", "|"), (";", ";"), ("&", "&"), ("<", "<"), (">", ">"), ("`", "`"), ("$(", "$("), ("$'", "$'"), ("\n", "줄 바꿈"))
 
 
 def test_check_cmd_ok():
@@ -75,8 +75,8 @@ def test_check_cmd_ok():
         assert BN.check_cmd(cmd) is None, cmd
 
 
-def test_check_cmd_rejects_eight():
-    assert len(BN.BAD_CMD) == 8
+def test_check_cmd_rejects_nine():
+    assert len(BN.BAD_CMD) == 9
     for sym, shown in BN.BAD_CMD:
         got = BN.check_cmd("examplectl a" + sym + "b")
         assert got == BAD_CMD_TEXT % shown, (sym, got)
@@ -532,3 +532,105 @@ def test_doctor_allow_no_pycache(ws):
     doc(home, "allowed", "--project", proj)
     doc(home, "allow", "drop", "run", "--project", proj)
     assert not (SCRIPTS / "__pycache__").exists()
+
+
+# ---------- 묶음 ① 리뷰에서 나온 고침(Phase 4a) ----------
+
+DOCTOR_NAMES = ("doctor", "conduct", "fence", "bounce")
+
+
+@pytest.fixture
+def inproc(tmp_path, monkeypatch):
+    """doctor를 이 프로세스로 불러온다. sys.path · sys.modules를 되돌리고 홈은 tmp 홈 하나만 가리킨다. (doctor 모듈, home, proj, allow 길)."""
+    home = tmp_path / "home"
+    proj = home / "proj"
+    proj.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    saved_path = list(sys.path)
+    saved_mods = {k: sys.modules.get(k) for k in DOCTOR_NAMES}
+    try:
+        spec = importlib.util.spec_from_file_location("doctor_for_bounce_allow", str(DOCTOR))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        yield mod, home, proj, Path(BN.allow_path(home))
+    finally:
+        sys.path[:] = saved_path
+        for k, v in saved_mods.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def test_read_allow_bom_first_row(tmp_path):
+    home = tmp_path / "h"
+    home.mkdir()
+    _put(home, b"\xef\xbb\xbf" + ("- test | %s | %s | 30 | examplectl test\n" % (ROOT, DAY)).encode("utf-8"))
+    state, rows, bad = BN.read_allow(home)
+    assert state == "ok" and bad == []
+    assert len(rows) == 1 and (rows[0].kind, rows[0].root, rows[0].secs, rows[0].cmd) == ("test", ROOT, 30, "examplectl test")
+
+
+def test_check_rejects_unprintable():
+    for c in ("\u2028", "\u009b", "\u202e", "\u00a0", "\u200b"):
+        assert BN.check_cmd("examplectl" + c + "test") == "명령에 제어 글자가 들었습니다", repr(c)
+    assert BN.check_root("/home/devkit-test/a\u0085b") == BAD_ROOT[1]
+    assert BN.check_cmd("examplectl 시험 run") is None
+    assert BN.check_root("/home/devkit-test/가 나") is None
+
+
+def test_allow_refuses_when_changed_meanwhile(inproc, monkeypatch, capsys):
+    doctor, home, proj, ap = inproc
+    ap.parent.mkdir(parents=True)
+    first = ("- run | /home/devkit-test/example-org | 2026-01-02 | |\n").encode("utf-8")
+    ap.write_bytes(first)
+    real_fsync = os.fsync
+    state = []
+
+    def fsync_once(fd):
+        if not state:
+            state.append(1)
+            with open(str(ap), "ab") as f:
+                f.write(b"# other\n")
+        return real_fsync(fd)
+    monkeypatch.setattr(os, "fsync", fsync_once)
+    rc = doctor.main(["allow", "no-test", "--project", str(proj)])
+    out = capsys.readouterr().out
+    assert rc == 1 and out == "그사이 허락 기록이 바뀌어 쓰지 않았습니다 — 다시 돌립니다\n"
+    assert ap.read_bytes() == first + b"# other\n"
+    assert [q.name for q in ap.parent.iterdir() if q.name.startswith("allow.md.tmp-")] == []
+
+
+def test_allow_cleans_tmp_when_replace_fails(inproc, monkeypatch, capsys):
+    doctor, home, proj, ap = inproc
+    ap.parent.mkdir(parents=True)
+    first = ("- run | /home/devkit-test/example-org | 2026-01-02 | |\n").encode("utf-8")
+    ap.write_bytes(first)
+
+    def boom(src, dst):
+        raise OSError("replace failed")
+    monkeypatch.setattr(os, "replace", boom)
+    rc = doctor.main(["allow", "no-test", "--project", str(proj)])
+    out = capsys.readouterr().out
+    assert rc == 1 and out.splitlines()[0] == FE.MSG_WRITE
+    assert ap.read_bytes() == first
+    assert [q.name for q in ap.parent.iterdir() if q.name.startswith("allow.md.tmp-")] == []
+
+
+def test_allow_symlink_refused(ws):
+    home, proj, ap = ws
+    real = os.path.realpath(str(proj))
+    target = home / "elsewhere.md"
+    body = ("- test | %s | 2026-01-01 | 30 | %s\n" % (real, CMD)).encode("utf-8")
+    target.write_bytes(body)
+    ap.parent.mkdir(parents=True)
+    try:
+        ap.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("심볼릭 링크를 만들 수 없다")
+    rc, out = doc(home, "allow", "no-test", "--project", proj)
+    assert (rc, out) == (1, "허락 기록이 심볼릭 링크라 쓰지 않았습니다\n")
+    assert ap.is_symlink() and target.read_bytes() == body
+    rc, out = doc(home, "allowed", "--project", proj)
+    assert rc == 0 and "- test: `%s` · 상한 30초 · 적은 날 2026-01-01" % CMD in out

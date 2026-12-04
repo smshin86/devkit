@@ -2250,7 +2250,9 @@ def _allow_main(argv):
         secs, cmd, why = _allow_check(bn, p, opts, kind)
         if why is not None:
             return out(1, why)
-        state, rows, bad = bn.read_allow(home)
+        if os.path.islink(bn.allow_path(home)):
+            return out(1, "허락 기록이 심볼릭 링크라 쓰지 않았습니다")
+        state, rows, bad, data = bn.load_allow(home)
         if state == "bad":
             return out(1, "허락 기록을 읽지 못해 쓰지 않았습니다: " + bad)
         replaces = {"test": ("test", "no-test"), "no-test": ("test", "no-test"), "run": ("run",), "drop": (target,)}[kind]
@@ -2267,10 +2269,6 @@ def _allow_main(argv):
                 return out(0, "이미 있습니다: " + text_of(gone[0]))
             new = bn.format_row(kind, p, datetime.date.today().isoformat(), secs, cmd)
         path = bn.allow_path(home)
-        data = b""
-        if state == "ok":
-            with open(path, "rb") as f:
-                data = f.read()
         drop_n = {r.n for r in gone}
         kept = b"\n".join(piece for i, piece in enumerate(data.split(b"\n"), 1) if i not in drop_n)
         if new is not None:
@@ -2290,6 +2288,10 @@ def _allow_main(argv):
                 os.fsync(fd)
             finally:
                 os.close(fd)
+            again = bn.load_allow(home)
+            if (again[0], again[3]) != (state, data):
+                os.unlink(tmp)
+                return out(1, "그사이 허락 기록이 바뀌어 쓰지 않았습니다 — 다시 돌립니다")
             os.replace(tmp, path)
         except OSError:
             try:
