@@ -2,8 +2,11 @@ import sys
 sys.dont_write_bytecode = True
 
 import ast
+import datetime
 import importlib.util
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,6 +14,7 @@ import pytest
 KIT = Path(__file__).resolve().parents[1] / "kit"
 SCRIPTS = KIT / "scripts"
 BOUNCE = SCRIPTS / "bounce.py"
+DOCTOR = SCRIPTS / "doctor.py"
 
 _spec = importlib.util.spec_from_file_location("devkit_bounce", BOUNCE)
 BN = importlib.util.module_from_spec(_spec)
@@ -18,6 +22,9 @@ _spec.loader.exec_module(BN)
 _bspec = importlib.util.spec_from_file_location("devkit_block_for_bounce", SCRIPTS / "block.py")
 BL = importlib.util.module_from_spec(_bspec)
 _bspec.loader.exec_module(BL)
+_fspec = importlib.util.spec_from_file_location("devkit_fence_for_bounce", SCRIPTS / "fence.py")
+FE = importlib.util.module_from_spec(_fspec)
+_fspec.loader.exec_module(FE)
 
 PY39 = [r"\b(list|dict|tuple|set)\[", r"functools import cache\b", r"\w\s*\|\s*None", r"\.removeprefix\(", r"\.removesuffix\(",
         r"is_relative_to\(", r"^\s*match\s.+:\s*$"]
@@ -214,3 +221,314 @@ def test_home_dir_same_as_block():
              {"HOME": "/home/devkit-test", "USERPROFILE": "/home/tester"})
     for env in forms:
         assert BN.home_dir(env) == BL.home_dir(env), env
+
+
+# ---------- doctor allowed · allow(Phase 2) ----------
+
+SWITCH_NONE = "끄는 스위치(이 명령의 환경에서): DEVKIT_BOUNCE=없음 · DEVKIT_CHANGE_SCAN=없음"
+CMD = "examplectl test --quick"
+SIZE_TEXT = "허락 기록이 32768바이트를 넘게 되어 쓰지 않았습니다"
+READ_FAIL = "허락 기록을 읽지 못해 쓰지 않았습니다: "
+
+
+def doc(home, *argv, extra_env=None):
+    """doctor.py를 하위 프로세스로 돌린다 — (rc, stdout 글). 환경은 PATH · HOME(tmp 홈) · PYTHONDONTWRITEBYTECODE뿐."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+    env.update(extra_env or {})
+    r = subprocess.run([sys.executable, "-I", "-S", str(DOCTOR)] + [str(a) for a in argv], env=env, cwd=str(home.parent),
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    assert r.stderr == b""
+    return r.returncode, r.stdout.decode("utf-8")
+
+
+@pytest.fixture
+def ws(tmp_path):
+    home = tmp_path / "home"
+    proj = home / "proj"
+    proj.mkdir(parents=True)
+    return home, proj, Path(BN.allow_path(home))
+
+
+def usage_of(home):
+    rc, out = doc(home)
+    assert rc == 1 and "allowed --project DIR" in out and "allow test --project DIR" in out
+    return out
+
+
+def two_days():
+    return datetime.date.today().isoformat()
+
+
+def test_allow_test_writes(ws):
+    home, proj, ap = ws
+    before = two_days()
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    after = two_days()
+    assert rc == 0
+    real = os.path.realpath(str(proj))
+    m = re.fullmatch(r"적었습니다: - test \| ~/proj \| (\S+) \| 120 \| " + re.escape(CMD) + "\n", out)
+    assert m and m.group(1) in {before, after}
+    assert ap.read_text(encoding="utf-8") == "- test | %s | %s | 120 | %s\n" % (real, m.group(1), CMD)
+
+
+def test_allow_secs(ws):
+    home, proj, ap = ws
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD, "--secs", "30")
+    assert rc == 0 and BN.parse_row(ap.read_text(encoding="utf-8").strip()).secs == 30
+    ap.unlink()
+    for bad in ("9", "601", "x"):
+        rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD, "--secs", bad)
+        assert (rc, out) == (1, "상한은 10에서 600 사이의 초입니다\n"), bad
+        assert not ap.exists()
+
+
+def test_allow_usage(ws):
+    home, proj, ap = ws
+    usage = usage_of(home)
+    for argv in (("allow", "test", "--cmd", CMD),
+                 ("allow", "test", "--project", proj),
+                 ("allow", "no-test", "--project", proj, "--cmd", "x"),
+                 ("allow", "run", "--project", proj, "--secs", "30"),
+                 ("allow", "drop", "--project", proj),
+                 ("allow", "drop", "bogus", "--project", proj),
+                 ("allow", "bogus", "--project", proj),
+                 ("allow",), ("allowed",), ("allowed", "--project")):
+        assert doc(home, *argv) == (1, usage), argv
+    assert not ap.exists()
+
+
+def test_allow_rejects_eight_and_length(ws):
+    home, proj, ap = ws
+    for sym, shown in BN.BAD_CMD:
+        rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", "examplectl a" + sym + "b")
+        assert (rc, out) == (1, BAD_CMD_TEXT % shown + "\n"), sym
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", "a" * 301)
+    assert (rc, out) == (1, "명령이 300자를 넘습니다\n")
+    for cmd in (" " + CMD, CMD + " "):
+        rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", cmd)
+        assert (rc, out) == (1, "명령의 앞뒤에 빈칸이 있습니다\n"), cmd
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", "  ")
+    assert (rc, out) == (1, "명령이 비었습니다\n")
+    assert not ap.exists()
+
+
+def test_allow_not_dir(ws):
+    home, proj, ap = ws
+    gone = proj / "nope"
+    rc, out = doc(home, "allow", "test", "--project", gone, "--cmd", CMD)
+    assert rc == 1 and out.startswith("폴더가 아닙니다: ")
+    assert not ap.exists()
+
+
+def test_allow_test_and_notest_replace(ws):
+    home, proj, ap = ws
+    real = os.path.realpath(str(proj))
+    doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    rc, out = doc(home, "allow", "no-test", "--project", proj)
+    lines = out.splitlines()
+    assert rc == 0 and lines[0].startswith("적었습니다: - no-test | ~/proj | ")
+    assert len(lines) == 2 and lines[1].startswith("지운 줄: - test | ~/proj | ") and lines[1].endswith("| 120 | " + CMD)
+    rows, bad = BN.parse_allow(ap.read_text(encoding="utf-8"))
+    assert [r.kind for r in rows] == ["no-test"] and rows[0].root == real and bad == []
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    lines = out.splitlines()
+    assert rc == 0 and lines[0].startswith("적었습니다: - test | ") and lines[1].startswith("지운 줄: - no-test | ")
+    assert [r.kind for r in BN.parse_allow(ap.read_text(encoding="utf-8"))[0]] == ["test"]
+
+
+def test_allow_run_independent(ws):
+    home, proj, ap = ws
+    doc(home, "allow", "run", "--project", proj)
+    doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    doc(home, "allow", "no-test", "--project", proj)
+    got = BN.rows_for(BN.parse_allow(ap.read_text(encoding="utf-8"))[0], os.path.realpath(str(proj)))
+    assert set(got) == {"run", "no-test"}
+
+
+def test_allow_keeps_other_lines_bytes(ws):
+    home, proj, ap = ws
+    real = os.path.realpath(str(proj))
+    other = "/home/devkit-test/example-org"
+    head = ("# 주석\r\n- test | %s | 2026-01-01 | 60 | examplectl other\n- 깨진 줄\n- run | %s | 2026-01-02 | |\r\n" % (other, other)).encode("utf-8")
+    ap.parent.mkdir(parents=True)
+    ap.write_bytes(b"\xef\xbb\xbf" + head)
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    assert rc == 0
+    data = ap.read_bytes()
+    new = ("- test | %s | %s | 120 | %s\n" % (real, out.split(" | ")[2], CMD)).encode("utf-8")
+    assert data == b"\xef\xbb\xbf" + head + new
+    rc, out = doc(home, "allow", "no-test", "--project", proj)                       # 새 줄만 갈아 낀다
+    assert rc == 0 and ap.read_bytes().startswith(b"\xef\xbb\xbf" + head) and ap.read_bytes().count(b"\n") == head.count(b"\n") + 1
+    # 가운데 줄을 지워도 나머지는 그대로(CRLF 줄 포함)
+    mid = ("- no-test | %s | 2026-01-03 | |\r\n" % real).encode("utf-8")
+    tail = "- 또 깨진 줄\r\n".encode("utf-8")
+    ap.write_bytes(b"\xef\xbb\xbf" + head + mid + tail)
+    rc, out = doc(home, "allow", "drop", "no-test", "--project", proj)
+    assert rc == 0 and out.startswith("지웠습니다: - no-test | ~/proj | 2026-01-03 | ")
+    assert ap.read_bytes() == b"\xef\xbb\xbf" + head + tail
+    # 줄 바꿈 없이 끝난 글에는 새 줄 앞에 줄 바꿈 하나
+    ap.write_bytes(b"# c")
+    doc(home, "allow", "run", "--project", proj)
+    assert ap.read_bytes().startswith(b"# c\n- run | " + real.encode("utf-8"))
+
+
+def test_allow_same_again(ws):
+    home, proj, ap = ws
+    real = os.path.realpath(str(proj))
+    ap.parent.mkdir(parents=True)
+    ap.write_text("- test | %s | 2020-01-01 | 120 | %s\n" % (real, CMD), encoding="utf-8")
+    data = ap.read_bytes()
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    assert rc == 0 and out == "이미 있습니다: - test | ~/proj | 2020-01-01 | 120 | %s\n" % CMD
+    assert ap.read_bytes() == data
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD, "--secs", "120")
+    assert rc == 0 and out.startswith("이미 있습니다: ") and ap.read_bytes() == data
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD, "--secs", "30")        # 상한이 다르면 갈아 낀다
+    assert rc == 0 and out.startswith("적었습니다: ") and BN.parse_row(ap.read_text(encoding="utf-8").strip()).secs == 30
+    doc(home, "allow", "run", "--project", proj)
+    data = ap.read_bytes()
+    rc, out = doc(home, "allow", "run", "--project", proj)
+    assert rc == 0 and out.startswith("이미 있습니다: - run | ~/proj | ") and ap.read_bytes() == data
+
+
+def test_allow_drop(ws):
+    home, proj, ap = ws
+    doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    rc, out = doc(home, "allow", "drop", "test", "--project", proj)
+    assert rc == 0 and out.startswith("지웠습니다: - test | ~/proj | ") and out.endswith("| 120 | " + CMD + "\n")
+    assert BN.parse_allow(ap.read_text(encoding="utf-8")) == ([], [])
+    rc, out = doc(home, "allow", "drop", "test", "--project", proj)
+    assert (rc, out) == (0, "지울 줄이 없습니다: test · ~/proj\n")
+
+
+def test_allow_drop_missing_dir(ws):
+    home, proj, ap = ws
+    doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    os.rmdir(str(proj))
+    for argv in (("allow", "test", "--project", proj, "--cmd", CMD), ("allowed", "--project", proj)):
+        rc, out = doc(home, *argv)
+        assert rc == 1 and out.startswith("폴더가 아닙니다: "), argv
+    rc, out = doc(home, "allow", "drop", "test", "--project", proj)
+    assert rc == 0 and out.startswith("지웠습니다: - test | ~/proj | ")
+    assert BN.parse_allow(ap.read_text(encoding="utf-8")) == ([], [])
+
+
+def test_allow_realpath(ws):
+    home, proj, ap = ws
+    link = home / "link"
+    link.symlink_to(proj, target_is_directory=True)
+    rc, out = doc(home, "allow", "test", "--project", link, "--cmd", CMD)
+    assert rc == 0
+    assert BN.parse_row(ap.read_text(encoding="utf-8").strip()).root == os.path.realpath(str(proj))
+    assert "link" not in ap.read_text(encoding="utf-8")
+
+
+def test_allow_write_fail(ws):
+    home, proj, ap = ws
+    (home / ".devkit-grow").mkdir()
+    (home / ".devkit-grow" / "block").write_text("x", encoding="utf-8")
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    lines = out.splitlines()
+    assert rc == 1 and len(lines) == 2 and lines[0] == FE.MSG_WRITE
+    assert lines[1] == "python3 %s/scripts/doctor.py allow test --project ~/proj --secs 120 --cmd '%s'" % (FE.sh_path(KIT, home), CMD)
+    assert sorted(p.name for p in (home / ".devkit-grow").iterdir()) == ["block"]
+    (home / ".devkit-grow" / "block").unlink()
+    (home / ".devkit-grow" / "block").mkdir()
+    (home / ".devkit-grow" / "block").chmod(0o500)                       # 폴더에 못 쓴다 → 임시 파일을 못 만든다
+    try:
+        if os.access(str(home / ".devkit-grow" / "block"), os.W_OK):
+            return                                                       # root로 돌면 막히지 않는다
+        rc, out = doc(home, "allow", "no-test", "--project", proj)
+        lines = out.splitlines()
+        assert rc == 1 and lines[0] == FE.MSG_WRITE and lines[1].endswith("allow no-test --project ~/proj")
+        assert list((home / ".devkit-grow" / "block").iterdir()) == []
+    finally:
+        (home / ".devkit-grow" / "block").chmod(0o700)
+
+
+def _fill(ap, size):
+    """바른 주석 줄로 정확히 size바이트."""
+    ap.parent.mkdir(parents=True, exist_ok=True)
+    body = (b"# " + b"x" * 98 + b"\n") * (size // 101)
+    body += b"#" + b"x" * (size - len(body) - 2) + b"\n"
+    assert len(body) == size
+    ap.write_bytes(body)
+    return body
+
+
+def test_allow_size_cap(ws):
+    home, proj, ap = ws
+    data = _fill(ap, 32700)
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    assert (rc, out) == (1, SIZE_TEXT + "\n") and ap.read_bytes() == data
+    data = _fill(ap, 32769)
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    assert rc == 1 and out.startswith(READ_FAIL) and ap.read_bytes() == data
+    rc, out = doc(home, "allow", "drop", "run", "--project", proj)
+    assert rc == 1 and out.startswith(READ_FAIL) and ap.read_bytes() == data
+
+
+def test_allow_unreadable(ws):
+    home, proj, ap = ws
+    if os.geteuid() == 0:
+        pytest.skip("root는 권한 000도 읽는다")
+    doc(home, "allow", "test", "--project", proj, "--cmd", CMD)
+    data, mode = ap.read_bytes(), ap.stat().st_mode & 0o777
+    ap.chmod(0)
+    try:
+        rc, out = doc(home, "allowed", "--project", proj)
+        assert rc == 1 and out.startswith("허락 기록: 읽지 못함 — ~/.devkit-grow/block/allow.md (")
+        rc, out = doc(home, "allow", "no-test", "--project", proj)
+        assert rc == 1 and out.startswith(READ_FAIL)
+        assert ap.stat().st_mode & 0o777 == 0
+    finally:
+        ap.chmod(mode)
+    assert ap.read_bytes() == data and ap.stat().st_mode & 0o777 == mode
+
+
+def test_allowed_output(ws):
+    home, proj, ap = ws
+    real = os.path.realpath(str(proj))
+    rc, out = doc(home, "allowed", "--project", proj)
+    assert rc == 0 and out == "\n".join((
+        "허락 기록: 없음 — ~/.devkit-grow/block/allow.md", "견준 뿌리: ~/proj", "- test: 없음", "- no-test: 없음", "- run: 없음",
+        "깨진 줄: 없음", SWITCH_NONE)) + "\n"
+    ap.parent.mkdir(parents=True)
+    text = "\n".join(("# c", "- test | %s | 2026-12-01 | 30 | %s" % (real, CMD), "- no-test | %s | 2026-12-02 | |" % real,
+                      "- run | %s | 2026-12-03 | |" % real, "- run | /home/devkit-test/example-org | 2026-12-03 | |", ""))
+    ap.write_text(text, encoding="utf-8")
+    rc, out = doc(home, "allowed", "--project", proj)
+    size = os.path.getsize(str(ap))
+    assert rc == 0 and out == "\n".join((
+        "허락 기록: ~/.devkit-grow/block/allow.md — 줄 4 · 깨진 줄 0 · %d/32768바이트" % size, "견준 뿌리: ~/proj",
+        "- test: `%s` · 상한 30초 · 적은 날 2026-12-01" % CMD, "- no-test: 있음 · 적은 날 2026-12-02", "- run: 있음 · 적은 날 2026-12-03",
+        "깨진 줄: 없음", SWITCH_NONE)) + "\n"
+    ap.write_text(text.replace("# c\n", "# c\n- 깨짐\n") + "또 깨짐\n", encoding="utf-8")
+    rc, out = doc(home, "allowed", "--project", proj)
+    size = os.path.getsize(str(ap))
+    lines = out.splitlines()
+    assert rc == 1 and lines[0] == "허락 기록: ~/.devkit-grow/block/allow.md — 줄 4 · 깨진 줄 2 · %d/32768바이트" % size
+    assert lines[-2] == "깨진 줄: 2 · 7" and lines[2] == "- test: `%s` · 상한 30초 · 적은 날 2026-12-01" % CMD
+    rc, out = doc(home, "allowed", "--project", proj, extra_env={"DEVKIT_BOUNCE": "off", "DEVKIT_CHANGE_SCAN": "no"})
+    assert out.splitlines()[-1] == "끄는 스위치(이 명령의 환경에서): DEVKIT_BOUNCE=off · DEVKIT_CHANGE_SCAN=no"
+    ap.write_bytes(b"x" * 32769)
+    rc, out = doc(home, "allowed", "--project", proj)
+    assert rc == 1 and out == "\n".join((
+        "허락 기록: 읽지 못함 — ~/.devkit-grow/block/allow.md (32768바이트를 넘습니다)", "견준 뿌리: ~/proj", SWITCH_NONE)) + "\n"
+
+
+def test_allow_korean_quote_cmd(ws):
+    home, proj, ap = ws
+    cmd = "examplectl test '한글 이름'"
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", cmd)
+    assert rc == 0
+    row = BN.parse_row(ap.read_text(encoding="utf-8").strip())
+    assert row is not None and row.cmd == cmd
+
+
+def test_doctor_allow_no_pycache(ws):
+    home, proj, ap = ws
+    doc(home, "allow", "run", "--project", proj)
+    doc(home, "allowed", "--project", proj)
+    doc(home, "allow", "drop", "run", "--project", proj)
+    assert not (SCRIPTS / "__pycache__").exists()

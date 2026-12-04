@@ -285,7 +285,7 @@ def _doctor_imports(name):
 
 
 def test_doctor_fence_lazy_import():
-    assert sorted(_doctor_imports("fence"), key=str) == ["_block_main", "_fence_main"]
+    assert sorted(_doctor_imports("fence"), key=str) == ["_allow_main", "_allowed_main", "_block_main", "_fence_main"]
 
 
 def test_doctor_usage_has_block():
@@ -996,6 +996,8 @@ def test_usage_has_block_and_fence(mods):
             "| note add|remove|show [--project DIR] | grow [--copy <주소> [--unverified]] [--approved <표>] [--project DIR] "
             "| block add --group <1–5> --weight <막음|묻기> --form <꼴> --why <까닭> --seen <YYYY-MM-DD> | block check|show "
             "| fence [--probe] [--approved <표> [--only <번호,…>] [--seen-blocked]] [--project DIR] "
+            "| allowed --project DIR | allow test --project DIR --cmd '<명령>' [--secs <10–600>] "
+            "| allow no-test|run --project DIR | allow drop test|no-test|run --project DIR "
             "(pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
     assert mods["doctor"].USAGE == want
 

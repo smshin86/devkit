@@ -220,6 +220,15 @@ def _conduct():
     return conduct
 
 
+def _bounce():
+    """bounce(허락 기록 읽기 · 가르기)도 같은 꼴 — 제 폴더를 sys.path 맨 앞에 둔 뒤 들여온다."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path[:1]:
+        sys.path.insert(0, here)
+    import bounce
+    return bounce
+
+
 def _git(repo, *args, env_extra=None):
     """(rc, stdout). 묻지 않고(터미널·자격 증명·ssh) 60초 안에 끝낸다. OSError·시간 초과는 (-1, "")."""
     env = dict(os.environ)
@@ -830,6 +839,8 @@ USAGE = ("쓰는 법: doctor.py shape [<경로>] | diag [--project DIR] [--no-fe
          "| note add|remove|show [--project DIR] | grow [--copy <주소> [--unverified]] [--approved <표>] [--project DIR] "
          "| block add --group <1–5> --weight <막음|묻기> --form <꼴> --why <까닭> --seen <YYYY-MM-DD> | block check|show "
          "| fence [--probe] [--approved <표> [--only <번호,…>] [--seen-blocked]] [--project DIR] "
+         "| allowed --project DIR | allow test --project DIR --cmd '<명령>' [--secs <10–600>] "
+         "| allow no-test|run --project DIR | allow drop test|no-test|run --project DIR "
          "(pull·record·read-diff·accept-read·self는 --repo DIR도 받음)")
 
 
@@ -2135,6 +2146,167 @@ def _fence_main(argv):
         return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
 
 
+ALLOW_SWITCHES = ("DEVKIT_BOUNCE", "DEVKIT_CHANGE_SCAN")
+
+
+def _allow_check(bn, p, opts, kind):
+    """--secs · --cmd 검사(test만). (secs, cmd, 거절 글 또는 None)."""
+    if kind != "test":
+        return (None, "", None)
+    secs = bn.check_secs(opts["--secs"] if "--secs" in opts else str(bn.SECS_DEFAULT))
+    if secs is None:
+        return (None, "", "상한은 10에서 600 사이의 초입니다")
+    cmd = opts["--cmd"]
+    why = bn.check_cmd(cmd)
+    if why is None and cmd != cmd.strip():
+        why = "명령의 앞뒤에 빈칸이 있습니다"
+    return (secs, cmd, why)
+
+
+def _allowed_main(argv):
+    """allowed --project DIR — 허락 기록에서 이 뿌리의 줄을 읽기만 한다."""
+    got = _parse(argv, {"--project"})
+    if got is None or "--project" not in got[0]:
+        return _emit(1, USAGE)
+    try:
+        c = _conduct()
+        bn = _bounce()
+        import fence
+        home = c.home_dir(os.environ)
+        if home is None:
+            return _emit(1, "홈 폴더를 찾지 못했습니다")
+        home = os.fspath(home)
+
+        def out(rc, text):
+            return _emit(rc, fence._tilde(text, home))
+        given = got[0]["--project"]
+        p = os.path.realpath(given)
+        if not os.path.isdir(p):
+            return out(1, "폴더가 아닙니다: %s" % given)
+        why = bn.check_root(p)
+        if why is not None:
+            return out(1, why)
+        shown = fence._tilde(bn.allow_path(home), home)
+        state, rows, bad = bn.read_allow(home)
+        tail = ["견준 뿌리: %s" % p]
+        switch = "끄는 스위치(이 명령의 환경에서): " + " · ".join(
+            "%s=%s" % (k, os.environ[k] if k in os.environ else "없음") for k in ALLOW_SWITCHES)
+        if state == "bad":
+            return out(1, "\n".join(["허락 기록: 읽지 못함 — %s (%s)" % (shown, bad)] + tail + [switch]))
+        if state == "none":
+            head, rows, bad = "허락 기록: 없음 — %s" % shown, [], []
+        else:
+            head = "허락 기록: %s — 줄 %d · 깨진 줄 %d · %d/%d바이트" % (shown, len(rows), len(bad), os.path.getsize(bn.allow_path(home)), bn.ALLOW_MAX_BYTES)
+        mine = bn.rows_for(rows, p)
+        t = mine.get("test")
+        tail.append("- test: `%s` · 상한 %d초 · 적은 날 %s" % (t.cmd, t.secs, t.day) if t else "- test: 없음")
+        for k in ("no-test", "run"):
+            tail.append("- %s: 있음 · 적은 날 %s" % (k, mine[k].day) if k in mine else "- %s: 없음" % k)
+        tail.append("깨진 줄: " + (" · ".join(str(n) for n in bad) if bad else "없음"))
+        return out(1 if bad else 0, "\n".join([head] + tail + [switch]))
+    except Exception as e:
+        return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
+
+
+def _allow_main(argv):
+    """allow test|no-test|run|drop — 허락 기록에 이 뿌리의 줄을 적거나 지운다. 원래 바이트는 지울 줄만 빼고 그대로 둔다."""
+    kind = argv[0] if argv else None
+    if kind == "test":
+        got = _parse(argv[1:], {"--project", "--cmd", "--secs"})
+    elif kind in ("no-test", "run"):
+        got = _parse(argv[1:], {"--project"})
+    elif kind == "drop":
+        got = _parse(argv[1:], {"--project"}, npos=1)
+    else:
+        got = None
+    if got is None or "--project" not in got[0] or (kind == "test" and "--cmd" not in got[0]):
+        return _emit(1, USAGE)
+    opts, pos = got
+    try:
+        import shlex
+        c = _conduct()
+        bn = _bounce()
+        import fence
+        if kind == "drop":
+            if pos[0] not in bn.KINDS:
+                return _emit(1, USAGE)
+            target = pos[0]
+        else:
+            target = kind
+        home = c.home_dir(os.environ)
+        if home is None:
+            return _emit(1, "홈 폴더를 찾지 못했습니다")
+        home = os.fspath(home)
+
+        def out(rc, text):
+            return _emit(rc, fence._tilde(text, home))
+        given = opts["--project"]
+        p = os.path.realpath(given)
+        if kind != "drop" and not os.path.isdir(p):
+            return out(1, "폴더가 아닙니다: %s" % given)
+        why = bn.check_root(p)
+        if why is not None:
+            return out(1, why)
+        secs, cmd, why = _allow_check(bn, p, opts, kind)
+        if why is not None:
+            return out(1, why)
+        state, rows, bad = bn.read_allow(home)
+        if state == "bad":
+            return out(1, "허락 기록을 읽지 못해 쓰지 않았습니다: " + bad)
+        replaces = {"test": ("test", "no-test"), "no-test": ("test", "no-test"), "run": ("run",), "drop": (target,)}[kind]
+        gone = [r for r in (rows if state == "ok" else []) if r.root == p and r.kind in replaces]
+
+        def text_of(r):
+            return bn.format_row(r.kind, r.root, r.day, r.secs, r.cmd)
+        if kind == "drop":
+            if not gone:
+                return out(0, "지울 줄이 없습니다: %s · %s" % (target, p))
+            new = None
+        else:
+            if len(gone) == 1 and gone[0].kind == kind and (kind != "test" or (gone[0].secs, gone[0].cmd) == (secs, cmd)):
+                return out(0, "이미 있습니다: " + text_of(gone[0]))
+            new = bn.format_row(kind, p, datetime.date.today().isoformat(), secs, cmd)
+        path = bn.allow_path(home)
+        data = b""
+        if state == "ok":
+            with open(path, "rb") as f:
+                data = f.read()
+        drop_n = {r.n for r in gone}
+        kept = b"\n".join(piece for i, piece in enumerate(data.split(b"\n"), 1) if i not in drop_n)
+        if new is not None:
+            if kept and not kept.endswith(b"\n"):
+                kept += b"\n"
+            kept += new.encode("utf-8") + b"\n"
+        if len(kept) > bn.ALLOW_MAX_BYTES:
+            return out(1, "허락 기록이 %d바이트를 넘게 되어 쓰지 않았습니다" % bn.ALLOW_MAX_BYTES)
+        tmp = path + ".tmp-%d" % os.getpid()
+        try:
+            for d in (os.path.join(home, ".devkit-grow"), os.path.dirname(path)):
+                if not os.path.isdir(d):
+                    os.mkdir(d, 0o700)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, kept)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            word = "drop " + target if kind == "drop" else kind
+            tail = " --secs %d --cmd %s" % (secs, shlex.quote(cmd)) if kind == "test" else ""
+            return out(1, fence.MSG_WRITE + "\n" + "python3 %s/scripts/doctor.py allow %s --project %s%s" % (
+                fence.sh_path(fence._package(), home), word, fence.sh_path(p, home), tail))
+        if kind == "drop":
+            return out(0, "\n".join("지웠습니다: " + text_of(r) for r in gone))
+        return out(0, "적었습니다: " + new + "".join("\n지운 줄: " + text_of(r) for r in gone))
+    except Exception as e:
+        return _emit(1, "예기치 못한 오류: %s" % type(e).__name__)
+
+
 def main(argv):
     if argv and argv[0] == "diag":
         return _diag_main(argv[1:])
@@ -2148,6 +2320,10 @@ def main(argv):
         return _grow_main(argv[1:])
     if argv and argv[0] == "block":
         return _block_main(argv[1:])
+    if argv and argv[0] == "allowed":
+        return _allowed_main(argv[1:])
+    if argv and argv[0] == "allow":
+        return _allow_main(argv[1:])
     if argv and argv[0] == "fence":
         return _fence_main(argv[1:])
     if argv and argv[0] == "shape" and len(argv) <= 2:
