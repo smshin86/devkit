@@ -437,6 +437,16 @@ def test_fail_text_unlock_paths(tmp_path, monkeypatch):
         assert t.rstrip("\n").endswith(B.UNLOCK)
         a, b, c = t.index("제 터미널에서 막을 목록을 고친다"), t.index("! <고치는 명령>"), t.index("/plugin")
         assert a < b < c
+        d = t.index("원격으로 조종하는 동안에는 `!` 명령과 `/plugin`이 닿지 않는다")
+        assert c < d
+        assert "터미널에 못 닿으면" not in t
+
+
+def test_unlock_text_exact():
+    assert B.UNLOCK == (
+        "푸는 길(사람만 · PC의 터미널에서): 제 터미널에서 막을 목록을 고친다 · 이 대화가 도는 터미널의 입력줄에 사람이 직접 `! <고치는 명령>`을 친다"
+        "(사람이 친 `!` 명령은 이 훅을 거치지 않는다) · 그래도 안 되면 `/plugin`의 Installed에서 devkit을 끈다. 원격으로 조종하는 동안에는 `!` 명령과 `/plugin`이 닿지 않는다 — PC 앞에서 푼다"
+    )
 
 
 def test_fail_text_no_home_path(tmp_path, monkeypatch):
