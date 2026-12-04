@@ -36,6 +36,30 @@ BAD_CMD = (("|", "|"), (";", ";"), ("&", "&"), ("<", "<"), (">", ">"), ("`", "`"
 _FMT_MASK, _FMT_REG, _FMT_DIR = 0o170000, 0o100000, 0o040000     # stat.S_IFMT · S_IFREG · S_IFDIR (stat 모듈을 들여오지 않는다)
 Row = collections.namedtuple("Row", "kind root day secs cmd n")
 
+WHY_NONE = "글자 그대로 · 승인된 상한으로 돌린 기록이 없다"
+WHY_BROKEN = "마지막 실행이 깨졌다"
+WHY_CHANGED = "통과한 뒤에 파일이 바뀌었다"
+TEXT1 = "\n".join((
+    "시험 돌려보내기(1/2): 이번에 파일을 고쳤는데, 승인된 시험 명령이 마지막 고침 뒤에 통과한 기록이 없다 — %(why)s.",
+    WAIT,
+    "아니면 프로젝트 뿌리(%(root)s)에서 아래 한 줄을 글자 그대로 돌린다 — 앞뒤에 아무것도 덧붙이지 않고, 뒤에서 돌리지 않고, 상한 %(secs)d초(timeout %(ms)d)로. 뿌리로 옮겨야 하면 옮기는 명령을 따로 한 번 부른 뒤 이 줄만 친다.",
+    "%(cmd)s",
+    "상한에 걸리면 다시 돌리지 않는다. 깨지면 이번에 내가 고친 것 때문인지 먼저 본다. 그렇다면 고치고 같은 줄을 다시 돌린다. 아니라면(원래 깨져 있었거나 이 환경에서만 깨지면) 고치지 말고 끝 보고의 첫 줄에 `시험이 깨진 채 끝남`이라 적고 까닭을 적는다.",
+    "시험을 지우거나 건너뛰게 하거나 기대값을 바꿔서 통과시키지 않는다. 시험이나 이 명령이 부르는 파일을 고쳤으면 끝 보고에 적는다.",
+))
+TEXT2 = "\n".join((
+    "시험 돌려보내기(2/2): 승인된 시험 명령이 아직 마지막 고침 뒤에 통과하지 않았다 — %(why)s.",
+    WAIT,
+    "아니면 프로젝트 뿌리(%(root)s)에서 아래 한 줄을 글자 그대로, 상한 %(secs)d초(timeout %(ms)d)로 한 번 더 돌린다.",
+    "%(cmd)s",
+    "통과하면 끝 보고를 이어 간다. 통과시키지 못하면 더 붙들지 말고 끝낸다 — 끝 보고의 첫 줄에 `시험이 깨진 채 끝남`이라고 적고, 무엇이 깨졌는지와 해 본 것을 적는다. 시험을 약하게 고쳐 통과시키지 않는다.",
+))
+NOTE_TEXT = "\n".join((
+    "시험 알림: 승인된 시험 명령이 상한 %(secs)d초 안에 끝나지 않았다. 다시 돌리지 않는다.",
+    "뒤로 넘어간 그 명령이 아직 돌고 있으면 멈춘다.",
+    "끝 보고의 첫머리에 `시험 명령이 상한 %(secs)d초 안에 끝나지 않음`이라고 한 줄 적는다 — 더 좁힌 명령으로 바꾸거나 상한을 올리는 것은 사용자가 정한다.",
+    WAIT,
+))
 ASK_TEXT = "\n".join((
     "시험 명령 묻기: 이번에 파일을 고쳤는데, 이 프로젝트(%(root)s)에는 사용자가 승인한 시험 명령이 없다.",
     "사용자의 답을 기다리는 중이면 아무것도 더 하지 말고 그대로 멈춘다 — 다음에 답을 받을 때 함께 묻는다.",
@@ -233,6 +257,91 @@ def turn_base(lines, fin):
         return b
 
 
+def _runs(o, cmd, secs):
+    """그 assistant 줄 안의 「승인된 실행」 tool_use 블록 id 목록 — 글자 그대로 · 상한 그대로 · 뒤에서 돌리지 않음."""
+    out = []
+    msg = o.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, list):
+        return out
+    for b in content:
+        if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"):
+            continue
+        inp = b.get("input")
+        if not isinstance(inp, dict):
+            continue
+        c = inp.get("command")
+        if not (isinstance(c, str) and c.strip() == cmd):
+            continue
+        t = inp.get("timeout")
+        if t is None:
+            ok = secs == SECS_DEFAULT
+        else:
+            ok = isinstance(t, (int, float)) and not isinstance(t, bool) and t == secs * 1000
+        if ok and inp.get("run_in_background") is not True:
+            out.append(b.get("id"))
+    return out
+
+
+def _pair(turn, start, tid, fin):
+    """turn[start:]에서 tool_use_id가 tid인 tool_result가 든 첫 사용자 줄과 그 블록, 없으면 (None, None)."""
+    for u in turn[start:]:
+        if not (isinstance(u, dict) and fin["_plain"](u, "user")):
+            continue
+        msg = u.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            continue
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == tid:
+                return u, b
+    return None, None
+
+
+def last_run(turn, cmd, secs, fin):
+    """이번 차례의 맨 뒤 승인된 실행 → None 또는 (state, i, t). state는 clean · broken · timeout · unknown."""
+    found = None
+    for i, o in enumerate(turn):
+        if isinstance(o, dict) and fin["_plain"](o, "assistant"):
+            for tid in _runs(o, cmd, secs):
+                found = (i, tid)
+    if found is None:
+        return None
+    i, tid = found
+    u, blk = _pair(turn, i + 1, tid, fin)
+    t = fin["parse_time"](u.get("timestamp")) if u is not None else None
+    if u is None:
+        return ("unknown", i, t)
+    tur = u.get("toolUseResult")
+    tur = tur if isinstance(tur, dict) else None
+    if blk.get("is_error") is True or (tur is not None and tur.get("interrupted") is True):
+        return ("broken", i, t)
+    if tur is not None and "timedOutAfterMs" in tur:
+        return ("timeout", i, t)
+    if tur is not None and "backgroundTaskId" in tur:
+        return ("unknown", i, t)
+    if blk.get("is_error") is False and tur is not None:
+        return ("clean", i, t)
+    return ("unknown", i, t)
+
+
+def passed(turn, i, t, raw_root, cwd, fin):
+    """통과한 실행(turn[i]) 뒤에 뿌리 안 파일을 고치지 않았나 — ① 뒤 줄의 고친 길 ② 뒤 Bash가 바꿨을 수 있으면 시각 훑기."""
+    after = [o for o in turn[i + 1:] if isinstance(o, dict)]
+    for o in after:
+        for p in fin["edited_paths"](o):
+            rest = fin["_below"](p, raw_root)
+            if rest is None:
+                rest = fin["_below"](p, cwd)
+            if rest is not None and not fin["under_devkit"](rest):
+                return False
+    if (fin["may_have_changed"](after) and not fin["skip_root"](raw_root)
+            and os.environ.get(SCAN_ENV, "").strip().lower() != "off" and t is not None
+            and fin["changed_since"](raw_root, t)):
+        return False
+    return True
+
+
 def decide(data, home, fin):
     """(kind, text) 또는 None. kind는 "bounce1" · "bounce2" · "note" · "ask". 맞는 첫 줄에서 끝난다."""
     if os.environ.get(OFF_ENV, "").strip().lower() == "off":                       # 0
@@ -289,7 +398,20 @@ def decide(data, home, fin):
             return None
         doctor = shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)), "doctor.py"))
         return ("ask", ASK_TEXT % {"root": root, "qroot": shlex.quote(root), "doctor": doctor})
-    return None                                                                     # 11–14는 Phase 6에서
+    row = rows["test"]
+    r = last_run(turn, row.cmd, row.secs, fin)
+    if r is not None:
+        if r[0] == "clean" and passed(turn, r[1], r[2], raw_root, cwd, fin):         # 11
+            return None
+        if r[0] == "timeout":                                                       # 12
+            return ("note", NOTE_TEXT % {"secs": row.secs})
+        if r[0] == "unknown":                                                       # 13
+            return None
+    why = WHY_NONE if r is None else (WHY_BROKEN if r[0] == "broken" else WHY_CHANGED)   # 14
+    vals = {"why": why, "root": root, "secs": row.secs, "ms": row.secs * 1000, "cmd": row.cmd}
+    if not mine_b:
+        return ("bounce1", TEXT1 % vals)
+    return ("bounce2", TEXT2 % vals)
 
 
 def main():
