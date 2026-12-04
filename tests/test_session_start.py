@@ -37,6 +37,8 @@ MASK_CMD = GUARD_CMD.replace("guard.py", "mask.py")
 MASK_HOOK = {"type": "command", "command": MASK_CMD, "timeout": 10}
 FINISH_CMD = GUARD_CMD.replace("guard.py", "finish.py")
 FINISH_HOOK = {"type": "command", "command": FINISH_CMD, "timeout": 10}
+BOUNCE_CMD = GUARD_CMD.replace("guard.py", "bounce.py")
+BOUNCE_HOOK = {"type": "command", "command": BOUNCE_CMD, "timeout": 10}
 BLOCK_CMD = GUARD_CMD.replace("guard.py", "block.py")
 BLOCK_HOOK = {"type": "command", "command": BLOCK_CMD, "timeout": 10, "onFailure": "block"}
 FILES_HOOK = {"type": "command", "command": BLOCK_CMD + " files", "timeout": 5, "onFailure": "continue"}
@@ -268,7 +270,7 @@ def test_hooks_json():
     (post,) = data["hooks"]["PostToolUse"]; assert set(post) == {"matcher", "hooks"} and post["matcher"] == "Bash|Read|Grep|Edit|Write|REPL"
     (mask,) = post["hooks"]; assert mask == MASK_HOOK
     (stop,) = data["hooks"]["Stop"]; assert set(stop) == {"hooks"}
-    (fin,) = stop["hooks"]; assert fin == FINISH_HOOK
+    (fin, bounce) = stop["hooks"]; assert fin == FINISH_HOOK and bounce == BOUNCE_HOOK
     for bad in ("||", "&&", ";", "`", "$("): assert bad not in raw
 
 

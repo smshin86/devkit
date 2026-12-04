@@ -528,3 +528,18 @@ def test_allow_fifo_silent(tmp_path, home, proj):
     r = run(payload(tx, proj), home, proj, timeout=20)      # 먼저 하위 프로세스로 — 고치기 전에는 여는 데서 멈춘다
     assert silent(r)
     assert BN.read_allow(str(home)) == ("bad", None, "보통 파일이 아닙니다")
+
+
+def test_hooks_json_bounce_command_runs(tmp_path, home, proj):
+    data = json.loads(HOOKS.read_text(encoding="utf-8"))
+    (stop,) = data["hooks"]["Stop"]
+    entries = [h for h in stop["hooks"] if h["command"].endswith('scripts/bounce.py"')]
+    assert len(entries) == 1 and entries[0]["timeout"] == 10 and "commandWindows" not in entries[0]
+    assert [h["command"].split("scripts/")[1] for h in stop["hooks"]] == ['finish.py"', 'bounce.py"']
+    cmd = entries[0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(KIT))
+    tx = write_tx(tmp_path / "tx" / "t.jsonl", ask_lines(proj))
+    env = {"PATH": os.environ["PATH"], "HOME": str(home)}
+    r = subprocess.run(["bash", "-c", cmd.replace("python3", sys.executable, 1)], input=payload(tx, proj).encode("utf-8"),
+                       cwd=str(proj), env=env, capture_output=True, timeout=30)
+    assert is_ask(r)
+    assert verdict(r)["reason"] == ask_text(root_of(proj))
