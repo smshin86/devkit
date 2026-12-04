@@ -308,7 +308,7 @@ def test_doctor_imports_only_stdlib():
             names.update(a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom):
             names.add((node.module or "").split(".")[0])
-    assert names <= {"json", "os", "re", "sys", "subprocess", "hashlib", "datetime", "pathlib", "conduct", "time", "grow", "fence", "grown"}
+    assert names <= {"json", "os", "re", "sys", "subprocess", "hashlib", "datetime", "pathlib", "conduct", "time", "grow", "fence", "grown", "bounce", "shlex"}
 
 
 def test_doctor_is_python38():
