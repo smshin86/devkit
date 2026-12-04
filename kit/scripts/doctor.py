@@ -2300,7 +2300,7 @@ def _allow_main(argv):
                 pass
             word = "drop " + target if kind == "drop" else kind
             tail = " --secs %d --cmd %s" % (secs, shlex.quote(cmd)) if kind == "test" else ""
-            return out(1, fence.MSG_WRITE + "\n" + "python3 %s/scripts/doctor.py allow %s --project %s%s" % (
+            return _emit(1, fence.MSG_WRITE + "\n" + "python3 %s/scripts/doctor.py allow %s --project %s%s" % (
                 fence.sh_path(fence._package(), home), word, fence.sh_path(p, home), tail))
         if kind == "drop":
             return out(0, "\n".join("지웠습니다: " + text_of(r) for r in gone))

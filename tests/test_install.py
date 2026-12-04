@@ -845,6 +845,33 @@ def test_readme_finish_section_says_result_nudge():
     assert len(sec) == 13
 
 
+README_BOUNCE_LINE1 = ("돌려보내기: 사용자가 승인한 시험 명령이 있으면, 파일을 고친 차례의 마지막 고침 뒤에 그 명령이 글자 그대로 · 적힌 상한으로 돌아 통과했는지 본다. "
+                       "아니면 그 명령을 돌리라고 한 차례에 두 번까지 돌려보내고, 상한에 걸렸으면 한 번 알린다. "
+                       "승인된 명령이 없으면 대화마다 한 번 묻는다 — 「시험 명령 없이 간다」고 답해 적어 두면(아래 `no-test` 줄) 더 묻지 않는다. "
+                       "시험이 원래 깨져 있는 프로젝트에서는 고친 차례마다 한 번 돌려보내고 끝 보고 첫 줄에 「시험이 깨진 채 끝남」이 온다.")
+README_BOUNCE_LINE2 = ("시험 명령과 허락은 `~/.devkit-grow/block/allow.md`에 적힌다 — "
+                       "적기는 `doctor.py allow test --project <뿌리> --cmd '<명령>' [--secs <초>]` · `allow no-test --project <뿌리>` · "
+                       "`allow run --project <뿌리>`(점검에서 프로젝트를 켜 봐도 된다는 허락) · `allow drop <종류> --project <뿌리>`, "
+                       "보기는 `doctor.py allowed --project <뿌리>`. "
+                       "적기는 늘 권한 물음을 거치고, 샌드박스 안에서는 쓰지 못한다(사용자가 제 터미널에서 친다). 작업 나무는 다른 뿌리라 따로 승인한다.")
+README_BOUNCE_LINE3 = ("돌려보내기는 `DEVKIT_BOUNCE=off`로 끈다(위 둘처럼 `env`에 적는다). "
+                       "못 잡는 것: 뿌리가 아닌 곳에서 돌린 명령도 통과로 친다 · 모델이 일부러 속이면 속는다 · "
+                       "통과한 뒤에 명령으로만 바꾼 것은 파일이 너무 많거나 느린 폴더에서 못 볼 수 있다(위 귀띔과 같은 살핌이다) · "
+                       "기록 꼬리(4 MiB) 밖으로 밀린 돌려보냄은 세지 못한다 · "
+                       "끝내기 훅이 끼어든 말이 한 차례에 넷 쌓이면 그 차례에는 더 돌려보내지 않는다.")
+
+
+def test_readme_bounce_lines():
+    lines = README.read_text(encoding="utf-8").splitlines()
+    start = lines.index("## 끝내기 전 점검")
+    sec = lines[start:lines.index("## 지우기")]
+    for x in (README_BOUNCE_LINE1, README_BOUNCE_LINE2, README_BOUNCE_LINE3):
+        assert sec.count(x) == 1
+    assert sec.index(README_BOUNCE_LINE1) < sec.index(README_BOUNCE_LINE2) < sec.index(README_BOUNCE_LINE3)
+    assert sec.index(README_SWITCH_LINE) < sec.index(README_BOUNCE_LINE1)
+    assert re.findall(r"allow (?:no-test|run|drop <종류>)(?! --project <뿌리>)", "\n".join(sec)) == []
+
+
 # ---------- 0.10.5 막기 ----------
 
 def test_readme_block_section():

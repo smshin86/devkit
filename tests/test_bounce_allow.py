@@ -6,6 +6,7 @@ import datetime
 import importlib.util
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -444,6 +445,17 @@ def test_allow_write_fail(ws):
         assert list((home / ".devkit-grow" / "block").iterdir()) == []
     finally:
         (home / ".devkit-grow" / "block").chmod(0o700)
+
+
+def test_allow_unwritable_line_keeps_cmd(ws):
+    home, proj, ap = ws
+    (home / ".devkit-grow").mkdir()
+    (home / ".devkit-grow" / "block").write_text("x", encoding="utf-8")       # 허락 기록 폴더 자리에 보통 파일 → 쓰지 못한다
+    cmd = "examplectl test --dir=%s/proj/t" % home
+    rc, out = doc(home, "allow", "test", "--project", proj, "--cmd", cmd)
+    lines = out.splitlines()
+    assert rc == 1 and len(lines) == 2 and lines[0] == FE.MSG_WRITE
+    assert lines[1] == "python3 %s/scripts/doctor.py allow test --project ~/proj --secs 120 --cmd %s" % (FE.sh_path(KIT, home), shlex.quote(cmd))
 
 
 def _fill(ap, size):
