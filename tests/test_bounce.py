@@ -322,7 +322,7 @@ PLAN_ASK = "\n".join((
     "답을 받으면 아래에서 맞는 줄을 돌린다. 물음이 뜨면 사용자가 거기서 허락한다. 물음이 거부되거나 쓰지 못하면 그 한 줄을 사용자에게 보이고 사용자의 터미널에서 치게 한다.",
     "  python3 %(doctor)s allow test --project %(qroot)s --secs 120 --cmd '<명령>'",
     "  python3 %(doctor)s allow no-test --project %(qroot)s",
-    "승인된 뒤에 그 명령을 글자 그대로 한 번 돌려, 상한 안에 통과하는지와 돈 시험이 0개가 아닌지 보고 사용자에게 말한다.",
+    "승인된 뒤에 그 명령을 글자 그대로 한 번 돌려(앞뒤에 아무것도 붙이지 않고, 상한은 도구의 timeout 값으로 — 120초면 timeout 120000), 상한 안에 통과하는지와 돈 시험이 0개가 아닌지 보고 사용자에게 말한다.",
     "답할 사람이 없는 실행이면 묻지 않고 후보도 돌리지 않는다 — 끝 보고 끝에 「승인된 시험 명령이 없다」고 한 줄 적는다.",
 ))
 
@@ -330,6 +330,20 @@ PLAN_ASK = "\n".join((
 def test_ask_text_matches_plan():
     assert len(PLAN_ASK.split("\n")) == 9
     assert BN.ASK_TEXT == PLAN_ASK
+
+
+PLAN_CHECK_LINE = (
+    "- 돌려보내는 글이 실어 왔거나 허락 기록에 있는 시험 명령은 적어도 그것을 글자 그대로, 프로젝트 뿌리에서, 적힌 상한으로 돌린다 — 나머지 검사·시험은 위 줄대로 한다. "
+    "상한은 명령을 부르는 도구의 timeout 값으로 준다(120초면 timeout 120000) — 명령 앞에 timeout을 붙이거나 뒤에 다른 명령을 이으면 돌린 것으로 치지 않아 끝낼 때 한 번 더 돌리게 된다. "
+    "그 뒤에 파일을 더 고쳤으면 끝내기 전에 한 번 더 돌린다."
+)
+
+
+def test_check_skill_tells_how_to_give_limit():
+    lines = (KIT / "skills" / "check" / "SKILL.md").read_text(encoding="utf-8").split("\n")
+    found = [ln for ln in lines if ln.startswith("- 돌려보내는 글이 실어 왔거나")]
+    assert len(found) == 1
+    assert found[0] == PLAN_CHECK_LINE
 
 
 def test_ask_text_quotes_root(tmp_path, home):
