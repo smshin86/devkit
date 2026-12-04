@@ -2,15 +2,29 @@
 """끝내기 훅(Stop)의 돌려보내기 — 사용자가 승인한 시험 명령이 마지막 고침 뒤에 통과했는지 본다 (python3 표준 라이브러리만).
 
 허락 기록(`~/.devkit-grow/block/allow.md`)의 줄 읽기 · 가르기 · 쓸 꼴 만들기가 이 파일의 바탕이다.
-`doctor.py allow`가 같은 함수로 적고, 훅이 같은 함수로 읽는다. 훅은 하위 프로세스를 부르지 않고 파일을 만들지 않는다.
+`doctor.py allow`가 같은 함수로 적고, 훅이 같은 함수로 읽는다.
+이번 차례(마지막 사용자 말 뒤)에 파일을 고쳤는데 승인된 시험 명령이 마지막 고침 뒤에 통과한 기록이 없으면 모델에게 돌려보내고, 승인된 명령이 없으면 한 번 묻는다.
+`finish.py`의 함수를 빌려 쓴다(읽기만 한다). 훅은 하위 프로세스를 부르지 않고 파일을 만들지 않는다. 고장 나면 아무것도 찍지 않고 0으로 끝난다.
 """
 import sys
 sys.dont_write_bytecode = True           # 꾸러미 폴더에 __pycache__를 만들지 않는다 (들여오기 전에)
 
 import collections
+import json
 import os
 import re
+import shlex
 
+MARK_BOUNCE = "시험 돌려보내기"
+MARK_NOTE = "시험 알림"
+MARK_ASK = "시험 명령 묻기"
+FEEDBACK_HEAD = "Stop hook feedback:"
+BROKEN_HEAD = "시험이 깨진 채 끝남"
+OFF_ENV = "DEVKIT_BOUNCE"
+SCAN_ENV = "DEVKIT_CHANGE_SCAN"          # finish.SCAN_ENV와 같다(시험이 붙든다)
+MAX_BOUNCE = 2
+MAX_FEEDBACK = 4
+WAIT = "사용자의 답을 기다리는 중이면 아무것도 더 하지 말고 그대로 멈춘다."   # finish.WAIT와 같다(시험이 붙든다)
 ALLOW_PARTS = (".devkit-grow", "block", "allow.md")
 KINDS = ("test", "no-test", "run")
 CMD_MAX = 300
@@ -19,8 +33,20 @@ SECS_MAX = 600
 SECS_DEFAULT = 120
 ALLOW_MAX_BYTES = 32768
 BAD_CMD = (("|", "|"), (";", ";"), ("&", "&"), ("<", "<"), (">", ">"), ("`", "`"), ("$(", "$("), ("$'", "$'"), ("\n", "줄 바꿈"))
+_FMT_MASK, _FMT_REG, _FMT_DIR = 0o170000, 0o100000, 0o040000     # stat.S_IFMT · S_IFREG · S_IFDIR (stat 모듈을 들여오지 않는다)
 Row = collections.namedtuple("Row", "kind root day secs cmd n")
 
+ASK_TEXT = "\n".join((
+    "시험 명령 묻기: 이번에 파일을 고쳤는데, 이 프로젝트(%(root)s)에는 사용자가 승인한 시험 명령이 없다.",
+    "사용자의 답을 기다리는 중이면 아무것도 더 하지 말고 그대로 멈춘다 — 다음에 답을 받을 때 함께 묻는다.",
+    "아니면 프로젝트를 읽고 2분 안에 끝나는 시험 명령 후보를 하나 고른다 — 한 프로그램을 부르는 한 줄(잇는 기호 없이). 승인받기 전에는 돌리지 않는다.",
+    "후보 한 줄을 사용자에게 글자 그대로 보이고, 적어 둘지 · 다른 명령을 쓸지 · 시험 명령 없이 갈지를 묻는다.",
+    "답을 받으면 아래에서 맞는 줄을 돌린다. 물음이 뜨면 사용자가 거기서 허락한다. 물음이 거부되거나 쓰지 못하면 그 한 줄을 사용자에게 보이고 사용자의 터미널에서 치게 한다.",
+    "  python3 %(doctor)s allow test --project %(qroot)s --secs 120 --cmd '<명령>'",
+    "  python3 %(doctor)s allow no-test --project %(qroot)s",
+    "승인된 뒤에 그 명령을 글자 그대로 한 번 돌려, 상한 안에 통과하는지와 돈 시험이 0개가 아닌지 보고 사용자에게 말한다.",
+    "답할 사람이 없는 실행이면 묻지 않고 후보도 돌리지 않는다 — 끝 보고 끝에 「승인된 시험 명령이 없다」고 한 줄 적는다.",
+))
 BAD_CMD_TEXT = "명령에 「%s」가 들었습니다 — 한 프로그램을 부르는 한 줄만 받습니다. 묶어야 하면 프로젝트의 스크립트로 묶어 그것을 부릅니다"
 
 
@@ -135,8 +161,11 @@ def load_allow(home):
         return ("none", [], [], b"")
     big = "%d바이트를 넘습니다" % ALLOW_MAX_BYTES
     try:
-        if os.stat(path).st_size > ALLOW_MAX_BYTES:
+        st = os.stat(path)
+        if st.st_size > ALLOW_MAX_BYTES:
             return ("bad", None, big, None)
+        if (st.st_mode & _FMT_MASK) not in (_FMT_REG, _FMT_DIR):      # FIFO · 소켓 · 장치는 열지 않는다 — 여는 데서 멈춘다
+            return ("bad", None, "보통 파일이 아닙니다", None)
         with open(path, "rb") as f:
             raw = f.read(ALLOW_MAX_BYTES + 1)
     except OSError as e:
@@ -154,3 +183,132 @@ def load_allow(home):
 def read_allow(home):
     """("none", [], []) · ("ok", rows, bad) · ("bad", None, 까닭)."""
     return load_allow(home)[:3]
+
+
+def _finish():
+    """같은 폴더의 finish.py를 읽어 그 전역 사전을 낸다 — 필요한 함수 · 글이 다 있지 않으면 None (어떤 예외든 None)."""
+    try:
+        import runpy
+        g = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "finish.py"), run_name="devkit_finish")
+        need = ("read_tail", "_plain", "project_root", "base_index", "should_speak", "edited_paths", "_below", "under_devkit",
+                "parse_time", "may_have_changed", "skip_root", "changed_since", "tool_uses")
+        if not all(callable(g.get(k)) for k in need):
+            return None
+        if not all(isinstance(g.get(k), str) for k in ("WAIT", "MARK", "SCAN_ENV")):
+            return None
+        return g
+    except Exception:
+        return None
+
+
+def _text_of(obj):
+    """줄의 message.content 글 — str이면 그대로, 목록이면 text 블록의 글을 줄 바꿈으로 이은 것, 그 밖은 빈 글."""
+    msg = obj.get("message") if isinstance(obj, dict) else None
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b["text"] for b in content
+                         if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    return ""
+
+
+def is_feedback(obj):
+    """끝내기 훅의 되먹임 줄인가 — 사용자 줄 · isMeta 참 · 곁줄 아님 · 글이 FEEDBACK_HEAD로 시작."""
+    return (isinstance(obj, dict) and obj.get("type") == "user" and obj.get("isMeta") is True
+            and not obj.get("isSidechain") and _text_of(obj).startswith(FEEDBACK_HEAD))
+
+
+def turn_base(lines, fin):
+    """셈의 기준 줄 자리 — finish의 기준 줄이되, 압축 요약 줄이면 그 앞에서 다시 고른다. 없으면 None."""
+    end = len(lines)
+    while True:
+        b = fin["base_index"](lines[:end])
+        if b is None:
+            return None
+        o = lines[b]
+        if isinstance(o, dict) and o.get("isCompactSummary"):
+            end = b
+            continue
+        return b
+
+
+def decide(data, home, fin):
+    """(kind, text) 또는 None. kind는 "bounce1" · "bounce2" · "note" · "ask". 맞는 첫 줄에서 끝난다."""
+    if os.environ.get(OFF_ENV, "").strip().lower() == "off":                       # 0
+        return None
+    if not isinstance(data, dict):                                                  # 1
+        return None
+    active, last = data.get("stop_hook_active"), data.get("last_assistant_message")
+    cwd, tp = data.get("cwd"), data.get("transcript_path")
+    if not isinstance(active, bool) or not isinstance(last, str):
+        return None
+    if not (isinstance(cwd, str) and cwd and isinstance(tp, str) and tp and os.path.isfile(tp)):
+        return None
+    if data.get("permission_mode") == "plan":
+        return None
+    try:
+        lines = fin["read_tail"](tp)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(home, str) or home == "":
+        return None
+    raw_root = fin["project_root"](cwd)
+    root = os.path.realpath(raw_root)
+    if check_root(root) is not None:
+        return None
+    b = turn_base(lines, fin)
+    turn = lines if b is None else lines[b + 1:]
+    fb = [i for i, o in enumerate(turn) if is_feedback(o)]
+    mine_b = [i for i in fb if MARK_BOUNCE in _text_of(turn[i])]
+    mine_n = [i for i in fb if MARK_NOTE in _text_of(turn[i])]
+    mine_a = [i for i in fb if MARK_ASK in _text_of(turn[i])]
+    if active and not fb:                                                           # 2
+        return None
+    if mine_n or mine_a:                                                            # 3
+        return None
+    if len(mine_b) >= MAX_BOUNCE:                                                   # 4
+        return None
+    if len(fb) >= MAX_FEEDBACK:                                                     # 5
+        return None
+    if mine_b and not any(fin["tool_uses"](o) for o in turn[mine_b[-1] + 1:]):      # 6
+        return None
+    if BROKEN_HEAD in last.lstrip().split("\n")[0]:                                 # 7
+        return None
+    edited = fin["should_speak"](dict(data, stop_hook_active=False, last_assistant_message="")) or bool(mine_b)   # 8
+    if not edited:
+        return None
+    st = read_allow(home)
+    if st[0] == "bad":
+        return None
+    rows = rows_for(st[1], root)
+    if "no-test" in rows:                                                           # 9
+        return None
+    if "test" not in rows:                                                          # 10
+        if any(is_feedback(o) and MARK_ASK in _text_of(o) for o in lines):
+            return None
+        doctor = shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)), "doctor.py"))
+        return ("ask", ASK_TEXT % {"root": root, "qroot": shlex.quote(root), "doctor": doctor})
+    return None                                                                     # 11–14는 Phase 6에서
+
+
+def main():
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        if not isinstance(data, dict):
+            return 0
+        fin = _finish()
+        if fin is None:
+            return 0
+        res = decide(data, home_dir(os.environ), fin)
+        if res is None:
+            return 0
+        sys.stdout.write(json.dumps({"decision": "block", "reason": res[1]}) + "\n")
+        sys.stdout.flush()
+    except Exception:                         # 고장 나면 조용히 끝낸다 — 끝내기를 막지 않는다
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
