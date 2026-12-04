@@ -676,7 +676,7 @@ def test_diag_writes_nothing(doctor, tmp_path):
 
 
 SKILL = KIT / "skills" / "doctor" / "SKILL.md"
-SKILL_SUBCOMMANDS = {"shape", "diag", "pull", "record", "read-diff", "accept-read", "self", "note", "grow", "fence", "block"}
+SKILL_SUBCOMMANDS = {"shape", "diag", "pull", "record", "read-diff", "accept-read", "self", "note", "grow", "fence", "block", "allow", "allowed"}
 
 
 def test_doctor_skill_text():

@@ -177,7 +177,7 @@ def test_doctor_guide_grown_line():
     i = lines.index(DOCTOR_GROWN_LINE)
     j = next(k for k, l in enumerate(lines) if l.startswith("- 사본 주소 받기"))
     assert i + 1 == j                      # 사본 주소 받기 줄 바로 앞
-    assert len(lines) == 49 and len(lines) <= 60
+    assert len(lines) == 50 and len(lines) <= 60
     assert len([l for l in lines if l.startswith("- 자란 도구")]) == 1
     low = DOCTOR_GROWN_LINE.lower()
     for w in BED_WORDS:

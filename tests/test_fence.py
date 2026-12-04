@@ -1014,9 +1014,9 @@ SKILL_FENCE_LINES = [
     "짐작으로 채우지 않는다. 지우기 · 고치기는 사용자의 손이다. 손으로 고쳤다고 하면 `doctor.py block check`를 돌린다.",
     "- `fence --approved`나 `block add`가 「쓰지 못했습니다」로 멈추면 찍힌 명령 한 줄을 그대로 보인다 — 사용자가 제 터미널에서 친다.",
 ]
-SKILL_FENCE_NO = "- 막을 목록에 걸려 막힌 명령을 다른 꼴로 돌려 치기 · 막을 목록 · 끄는 표식을 셸로 고치기."
+SKILL_FENCE_NO = "- 막을 목록에 걸려 막힌 명령을 다른 꼴로 돌려 치기 · 막을 목록 · 끄는 표식 · 허락 기록을 셸로 고치기."
 SKILL_WIDE = ("- 지켜보지 않는 실행(사용자가 승인할 수 없는 자리)에서는 `grow --approved` · `pull --approved` · `fence --approved` · "
-              "`block add` · `grown.py`의 쓰는 명령(`fetch` · `put` · `on` · `drop` · `make` · `row`)을 치지 않는다 — 보인 표만 남기고 멈춘다.")
+              "`block add` · `allow` · `grown.py`의 쓰는 명령(`fetch` · `put` · `on` · `drop` · `make` · `row`)을 치지 않는다 — 보인 표만 남기고 멈춘다.")
 
 
 def test_skill_fence_lines():
@@ -1029,7 +1029,7 @@ def test_skill_fence_lines():
     assert lines[i + 1:i + 4] == SKILL_FENCE_LINES and lines[i + 4].startswith("- 맞추기가 「쓰지 못했습니다")
     j = lines.index("## 4. 하지 않는 것")
     assert lines[j + 2] == SKILL_FENCE_NO
-    assert len(lines) == 49
+    assert len(lines) == 50
     assert len([l for l in lines if "지켜보지 않는 실행" in l]) == 1
     for l in [SKILL_FENCE_STEP] + SKILL_FENCE_LINES + [SKILL_FENCE_NO]:
         assert "--force" not in l and "--all" not in l
