@@ -36,7 +36,8 @@ SAME, CHILD = "막는 것을 바꾸는 일은 사람이 본다", "훅 없는 자
 BUILTINS = (("claude", CHILD), ("* @anthropic-ai/claude-code*", CHILD),
             ("* *.devkit-grow*", "막을 목록을 고친다"),
             ("* *.devkit-guard-off*", "비밀값 막기를 끈다"),
-            ("* doctor.py block add", SAME), ("* doctor.py fence --approved", SAME))
+            ("* doctor.py block add", SAME), ("* doctor.py fence --approved", SAME),
+            ("* doctor.py allow", "시험 명령과 허락을 적는 일은 사람이 본다"))
 
 ASK_MODES = ("default", "acceptEdits", "plan", "bypassPermissions")
 HEAD = "막을 목록의 줄: `%s` — 까닭: `%s` (본 날 `%s`)"
@@ -567,6 +568,19 @@ def guarded(real, home, platform=None):
     return real == marker or real == folder or real.startswith(folder + os.sep)
 
 
+ALLOW_NAME = "allow.md"
+FILES_DENY_ALLOW = "`%s`는 막는 것을 스스로 푸는 자리다 — 사람이 제 터미널에서 고친다. 시험 명령 · 허락을 적는 길은 doctor.py allow 다"
+
+
+def allow_place(real, home, platform=None):
+    """풀린 길 real이 허락 기록 파일인가. darwin · win32면 양쪽을 casefold한 뒤 견준다."""
+    plat = sys.platform if platform is None else platform
+    target = os.path.realpath(os.path.join(home, LIST_PARTS[0], LIST_PARTS[1], ALLOW_NAME))
+    if plat in ("darwin", "win32"):
+        real, target = real.casefold(), target.casefold()
+    return real == target
+
+
 GROWN_PARTS = ("tools", "shelf", "incoming")
 GROWN_DENY = "`%s`는 자란 것의 자리다 — 적는 길은 `grown.py`다"
 
@@ -607,7 +621,8 @@ def files_main(data, env):
     rhome = os.path.realpath(home)
     fall = "~/" + LIST_PARTS[0] + ("/" + LIST_PARTS[1] if g else "")
     shown = "~" + real[len(rhome):].replace(os.sep, "/") if real.startswith(rhome) else fall
-    _out(answer("deny", (FILES_DENY if g else GROWN_DENY) % shown))
+    msg = (FILES_DENY_ALLOW if allow_place(real, home) else FILES_DENY) if g else GROWN_DENY
+    _out(answer("deny", msg % shown))
     return 0
 
 

@@ -1084,3 +1084,135 @@ def test_wide_forms_with_user_line_present_still_ask():
 def test_wide_forms_user_line_in_same_command_still_blocks():
     assert B.decide(LIST, XC + " && xargs echo grown.py", grown=True).weight == "막음"
     assert B.decide(LIST, "FOO=x/grown.py " + XC, grown=True).weight == "막음"      # 앞 대입을 뗀 프로그램 조각이 맞는다
+
+
+# ---------- 0.10.8 허락 기록 — 내장 줄과 거부 글 ----------
+
+DOCTOR_PY = KIT / "scripts" / "doctor.py"
+ALLOW_ASK = "시험 명령과 허락을 적는 일은 사람이 본다"
+
+
+def _doctor_cmd(*args):
+    return "python3 %s %s" % (DOCTOR_PY, " ".join(args))
+
+
+def _ask_reason(r):
+    hso = verdict_of(r)
+    assert hso["permissionDecision"] == "ask"
+    return hso["permissionDecisionReason"]
+
+
+def _is_ask(tmp_path, cmd):
+    r = run_hook(make_home(tmp_path), cmd)
+    assert r.returncode == 0 and r.stderr == b""
+    return r.stdout != b""
+
+
+@pytest.mark.parametrize("args", [
+    ["allow", "test", "--project", "/p", "--cmd", "'examplectl test'"],
+    ["allow", "no-test", "--project", "/p"],
+    ["allow", "drop", "run", "--project", "/p"],
+])
+def test_builtin_allow_asks(tmp_path, args):
+    reason = _ask_reason(run_hook(make_home(tmp_path), _doctor_cmd(*args)))
+    assert ALLOW_ASK in reason
+
+
+def test_builtin_allowed_passes(tmp_path):
+    r = run_hook(make_home(tmp_path), _doctor_cmd("allowed", "--project", "/p"))
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+
+
+def test_builtin_allow_word_elsewhere_asks(tmp_path):
+    for tail in ("note add allow", "diag --project /x/allow"):
+        assert _is_ask(tmp_path, _doctor_cmd(tail)), tail
+    for tail in ("diag --project /x/allowed", "shape"):
+        assert not _is_ask(tmp_path, _doctor_cmd(tail)), tail
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo x >> ~/.devkit-grow/block/allow.md",
+    "tee -a ~/.devkit-grow/block/allow.md",
+    "cp example-notes ~/.devkit-grow/block/allow.md",
+])
+def test_allow_md_literal_shell_write_asks(tmp_path, cmd):
+    assert _is_ask(tmp_path, cmd)
+
+
+def test_allow_md_known_gap():
+    assert weight("cd ~ && cd .devkit-g?ow && cd block && echo x >> allow.md") is None
+
+
+def test_files_deny_allow_text(tmp_path):
+    home = make_home(tmp_path)
+    hso = verdict_of(run_hook(home, None, files={"file_path": str(home) + "/.devkit-grow/block/allow.md"}, tool="Edit"))
+    assert hso["permissionDecision"] == "deny"
+    assert hso["permissionDecisionReason"] == B.FILES_DENY_ALLOW % "~/.devkit-grow/block/allow.md"
+
+
+def test_files_deny_block_text_same(tmp_path):
+    home = make_home(tmp_path)
+    hso = verdict_of(run_hook(home, None, files={"file_path": str(home) + "/.devkit-grow/block/block.md"}, tool="Edit"))
+    assert hso["permissionDecision"] == "deny"
+    assert hso["permissionDecisionReason"] == B.FILES_DENY % "~/.devkit-grow/block/block.md"
+
+
+def test_allow_place_case(tmp_path):
+    home = str(make_home(tmp_path))
+    real = os.path.join(os.path.realpath(home), ".devkit-grow", "block", "allow.md")
+    upper = os.path.join(os.path.realpath(home), ".devkit-grow", "BLOCK", "ALLOW.md")
+    assert B.allow_place(real, home, platform="linux") is True
+    assert B.allow_place(upper, home, platform="linux") is False
+    assert B.allow_place(upper, home, platform="darwin") is True
+    assert B.allow_place(upper, home, platform="win32") is True
+    assert B.allow_place(os.path.join(os.path.realpath(home), ".devkit-grow", "block", "block.md"), home) is False
+
+
+ALLOW_BODY = ("- test | /p | 2026-12-04 | 120 | examplectl test\n"
+              "- no-test | /q | 2026-12-04 | |\n"
+              "깨진 줄\n- run | |\n")
+
+
+def test_block_verdicts_with_allow_md(tmp_path):
+    cmds = [XC, "examplectl push", "ls"]
+    got = []
+    for name, with_allow in (("a", False), ("b", True)):
+        home = make_home(tmp_path / name)
+        write_list(home, L1 + "\n" + L3 + "\n")
+        if with_allow:
+            (home / ".devkit-grow" / "block" / "allow.md").write_text(ALLOW_BODY, encoding="utf-8")
+        got.append([(lambda r: (r.returncode, r.stdout, r.stderr))(run_hook(home, c)) for c in cmds])
+    assert got[0] == got[1]
+    assert [bool(x[1]) for x in got[0]] == [True, True, False]
+
+
+def test_doctor_block_check_show_with_allow_md(tmp_path):
+    outs = []
+    for name, with_allow in (("a", False), ("b", True)):
+        home = make_home(tmp_path / name)
+        write_list(home, L1 + "\n" + L3 + "\n")
+        if with_allow:
+            (home / ".devkit-grow" / "block" / "allow.md").write_text(ALLOW_BODY, encoding="utf-8")
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+        one = []
+        for sub in ("check", "show"):
+            r = subprocess.run([sys.executable, str(DOCTOR_PY), "block", sub], env=env, cwd=str(home),
+                               capture_output=True, timeout=30)
+            one.append((r.returncode, r.stdout.replace(str(home).encode(), b"H"), r.stderr))
+        outs.append(one)
+    assert outs[0] == outs[1]
+    assert outs[0][0][0] == 0 and outs[0][0][1] != b""
+
+
+def test_fence_probe_with_allow_md(tmp_path):
+    spec = importlib.util.spec_from_file_location("devkit_fence_for_block_test", KIT / "scripts" / "fence.py")
+    fence = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fence)
+    got = []
+    for name, with_allow in (("a", False), ("b", True)):
+        home = make_home(tmp_path / name)
+        write_list(home, L1 + "\n")
+        if with_allow:
+            (home / ".devkit-grow" / "block" / "allow.md").write_text(ALLOW_BODY, encoding="utf-8")
+        got.append(fence.probe(str(home), lambda h=str(home): h))
+    assert got[0] == got[1]
